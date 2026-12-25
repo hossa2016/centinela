@@ -101,4 +101,43 @@ class ReglasTest {
         assertEquals(listOf("Ahora pide permiso para leer tus SMS."), Cambios.comparar(foto, v1.copy(pedidos = v1.pedidos + (p + "READ_SMS"))))
         assertEquals(2, Cambios.comparar(foto, v1.copy(firma = "B", accesibilidadActiva = true)).size)
     }
+
+    private fun enlace(t: String) = ReglasEnlace.revisar(t).single()
+    private fun nivelDe(t: String) = enlace(t).informe.nivel
+
+    @Test fun paginasOficialesNoAlertan() = listOf(
+        "https://www.nequi.com.co/ayuda", "https://clientes.nequi.com.co/recargas", "https://www.bancolombia.com/personas",
+        "https://bancol.co/abc", "https://www.fcm.org.co/simit", "https://www.dian.gov.co/", "https://bogota.gov.co/x",
+        "https://www.google.com/search?q=nequi", "https://es.wikipedia.org/wiki/Meridiano", "https://www.eltiempo.com/nequi-estafa",
+        "https://music.youtube.com/watch?v=1", "https://wa.me/573001234567", "https://github.com/hossa2016/centinela",
+        "https://obsidian.md/", "https://www.meridiano.net/",
+    ).forEach { assertEquals(it, Nivel.BAJO, nivelDe(it)) }
+
+    @Test fun imitaciones() = listOf(
+        "https://nequi-verificacion.com/login", "http://bancolombia.com.seguro-cliente.xyz/", "https://banc0lombia.com",
+        "https://bancolonbia.com/ingreso", "https://sucursal-bancolombia.web.app", "https://nequicolombia.app",
+        "https://dian.pag.mobi/", "https://simit-pagos.com", "https://www.bancolombia.com@evil.com/x",
+        "https://b\u0430ncolombia.com", "https://xn--bncolombia-dfg.com", "https://daviplaat.com",
+    ).forEach { assertEquals(it, Nivel.PELIGRO, nivelDe(it)) }
+
+    @Test fun mensajesCompletos() {
+        val m = enlace("SIMIT: Tiene un comparendo en cobro jurídico, evite sanciones: https://dctosviales.com/2026.")
+        assertEquals("https://dctosviales.com/2026", m.url); assertEquals(Nivel.PELIGRO, m.informe.nivel)
+        assertEquals(Nivel.REVISAR, nivelDe("Mira esto bit.ly/3abc")); assertTrue(enlace("Mira esto bit.ly/3abc").acortado)
+        assertEquals(Nivel.REVISAR, nivelDe("Instala https://ejemplo.com/app.apk"))
+        assertTrue(ReglasEnlace.revisar("Hola, nos vemos a las 3.30 p.m. escríbeme a yo@correo.com").isEmpty())
+        assertEquals(2, ReglasEnlace.revisar("https://a.com y www.b.co").size)
+        assertEquals(Nivel.REVISAR, nivelDe("http://192.168.10.5/x"))
+    }
+    @Test fun listaDescargadaIgualALaIncluida() {
+        val d = File("/home/claude/ext/ind")
+        org.junit.Assume.assumeTrue(d.exists())
+        val filas = ListaEchap.convertir(File(d, "ioc.yaml").readText(), File(d, "samples.csv").readText())
+        assertTrue(ListaEchap.pareceCompleta(filas))
+        val f = listOf(File("app/src/main/assets/espias.tsv"), File("src/main/assets/espias.tsv")).first { it.exists() }
+        val incluida = f.readLines().drop(1).toSet()
+        assertEquals("faltan", emptyList<String>(), (incluida - filas.toSet()).take(5))
+        assertEquals("sobran", emptyList<String>(), (filas.toSet() - incluida).take(5))
+        assertFalse(ListaEchap.pareceCompleta(filas.take(1000)))
+    }
 }

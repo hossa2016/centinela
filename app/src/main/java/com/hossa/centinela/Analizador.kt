@@ -29,8 +29,16 @@ class Analizador private constructor(ctx: Context) {
     val nube = Nube(ctx)
     private val confianza = ctx.getSharedPreferences("confianza", Context.MODE_PRIVATE)
     private val memoria = ctx.getSharedPreferences("memoria", Context.MODE_PRIVATE)
-    private val conocidas by lazy {
-        ctx.assets.open("espias.tsv").bufferedReader().useLines { Conocidas(it) }
+    val historial = Historial(ctx)
+    val lista = ListaEspias(ctx)
+    @Volatile private var cargada: Conocidas? = null
+    private val conocidas: Conocidas
+        get() = cargada ?: synchronized(this) { cargada ?: lista.leer { Conocidas(it) }.also { cargada = it } }
+
+    /** Baja la lista nueva y la usa desde ya. */
+    fun actualizarLista() {
+        lista.actualizar()
+        cargada = lista.leer { Conocidas(it) }
     }
 
     fun app(paquete: String, control: Lector.Control = lector.Control()): AppRevisada? {

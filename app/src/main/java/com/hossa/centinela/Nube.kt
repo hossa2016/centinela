@@ -38,7 +38,7 @@ class Nube(ctx: Context) {
         }
         if (System.currentTimeMillis() < pausaHasta) return null
         return try {
-            val r = pedir(sha256, k)
+            val r = pedir("https://mb-api.abuse.ch/api/v1/", "query=get_info&hash=$sha256", k)
             val nombre = when (r.optString("query_status")) {
                 "ok" -> r.optJSONArray("data")?.optJSONObject(0)?.let { if (it.isNull("signature")) "" else it.optString("signature") }.orEmpty()
                 "hash_not_found" -> null
@@ -53,32 +53,42 @@ class Nube(ctx: Context) {
         }
     }
 
+    /** Busca un enlace en URLhaus. Se usa solo cuando el usuario lo pide. */
+    fun enlacePeligroso(url: String): Boolean {
+        val r = pedir("https://urlhaus-api.abuse.ch/v1/url/", "url=" + java.net.URLEncoder.encode(url, "UTF-8"), clave)
+        return when (val e = r.optString("query_status")) {
+            "ok" -> true
+            "no_results" -> false
+            else -> throw IOException("URLhaus respondió «$e»")
+        }
+    }
+
     private fun fallo(motivo: String?): String? {
         problema = motivo ?: "Sin conexión con MalwareBazaar"
         pausaHasta = System.currentTimeMillis() + 60_000
         return null
     }
 
-    private fun pedir(sha256: String, clave: String): JSONObject {
-        val c = URL("https://mb-api.abuse.ch/api/v1/").openConnection() as HttpURLConnection
+    private fun pedir(direccion: String, cuerpo: String, clave: String): JSONObject {
+        val c = URL(direccion).openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"
             c.connectTimeout = 10_000
             c.readTimeout = 15_000
             c.doOutput = true
             c.setRequestProperty("Auth-Key", clave)
-            c.outputStream.use { it.write("query=get_info&hash=$sha256".toByteArray()) }
+            c.outputStream.use { it.write(cuerpo.toByteArray()) }
             when (val codigo = c.responseCode) {
                 200 -> Unit
-                401, 403 -> throw IOException("MalwareBazaar rechazó la clave. Revísala")
-                429 -> throw IOException("Llegaste al límite de consultas de MalwareBazaar")
-                else -> throw IOException("MalwareBazaar no está disponible (error $codigo)")
+                401, 403 -> throw IOException("abuse.ch rechazó la clave. Revísala")
+                429 -> throw IOException("Llegaste al límite de consultas de abuse.ch")
+                else -> throw IOException("abuse.ch no está disponible (error $codigo)")
             }
             return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
         } catch (e: java.net.UnknownHostException) {
             throw IOException("No hay conexión a internet")
         } catch (e: java.net.SocketTimeoutException) {
-            throw IOException("MalwareBazaar tardó demasiado en responder")
+            throw IOException("abuse.ch tardó demasiado en responder")
         } finally {
             c.disconnect()
         }

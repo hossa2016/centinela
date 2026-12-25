@@ -23,6 +23,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun atender(i: Intent) {
+        val texto = when (i.action) {
+            Intent.ACTION_SEND -> i.getCharSequenceExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_PROCESS_TEXT -> i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+            else -> null
+        }
+        if (texto != null) return modelo.recibirTexto(texto.take(10_000).toString())
         val u = i.data?.takeIf { it.scheme == "centinela" } ?: return
         if (u.fragment == "paquete") modelo.abrir(u.schemeSpecificPart, null) else modelo.abrir(null, u.schemeSpecificPart)
     }

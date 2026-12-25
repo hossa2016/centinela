@@ -5,8 +5,11 @@ import android.content.Context
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.hossa.centinela.nucleo.EnlaceRevisado
 import com.hossa.centinela.nucleo.Nivel
+import com.hossa.centinela.nucleo.ReglasEnlace
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +39,15 @@ data class Estado(
     /** Lo que hay que abrir al llegar desde una notificación. */
     val abrirPaquete: String? = null,
     val abrirRuta: String? = null,
+    val historial: List<Alerta> = emptyList(),
+    val fechaLista: Long = 0,
+    val actualizandoLista: Boolean = false,
+    val textoEnlace: String = "",
+    val enlaces: List<EnlaceRevisado> = emptyList(),
+    val enlacesRevisados: Boolean = false,
+    /** Resultado de las consultas de cada enlace. */
+    val notas: Map<String, String> = emptyMap(),
+    val abrirEnlaces: Boolean = false,
 ) {
     private val niveles get() = (apps + fabrica).map { it.nivel } + archivos.map { it.informe.nivel }
     val peligros get() = niveles.count { it == Nivel.PELIGRO }
@@ -54,13 +66,17 @@ class Modelo(app: Application) : AndroidViewModel(app) {
     private fun base() = Estado(
         permisoArchivos = Environment.isExternalStorageManager(),
         vigilancia = Vigilante.activada(ctx), conClave = analizador.nube.clave.isNotEmpty(),
+        historial = analizador.historial.leer(), fechaLista = analizador.lista.fecha,
     )
 
     /** Al volver a la app: quita lo desinstalado, mira permisos y reanuda la vigilancia si el sistema la cerró. */
     fun alVolver() {
         val permiso = Environment.isExternalStorageManager()
         val nuevo = permiso && !_estado.value.permisoArchivos
-        _estado.update { it.copy(permisoArchivos = permiso) }
+        _estado.update {
+            it.copy(permisoArchivos = permiso, historial = analizador.historial.leer(), fechaLista = analizador.lista.fecha)
+        }
+        if (analizador.lista.toca()) actualizarLista(false)
         if (Vigilante.activada(ctx) && (!Vigilante.activo || nuevo)) Vigilante.arrancar(ctx)
         if (_estado.value.analizando) return
         viewModelScope.launch {
@@ -162,7 +178,71 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun abierto() = _estado.update { it.copy(abrirPaquete = null, abrirRuta = null) }
+    fun abierto() = _estado.update { it.copy(abrirPaquete = null, abrirRuta = null, abrirEnlaces = false) }
+
+    fun vaciarHistorial() {
+        analizador.historial.vaciar()
+        _estado.update { it.copy(historial = emptyList()) }
+    }
+
+    fun actualizarLista(avisar: Boolean = true) {
+        if (_estado.value.actualizandoLista) return
+        _estado.update { it.copy(actualizandoLista = true) }
+        viewModelScope.launch {
+            val fallo = withContext(Dispatchers.IO) {
+                try { analizador.actualizarLista(); null } catch (e: IOException) { "No se pudo actualizar la lista. Sigo con la que tenía" }
+            }
+            _estado.update {
+                it.copy(
+                    actualizandoLista = false, fechaLista = analizador.lista.fecha,
+                    aviso = if (avisar) fallo ?: "Lista de apps espía actualizada" else it.aviso,
+                )
+            }
+        }
+    }
+
+    /** Texto compartido desde otra app. */
+    fun recibirTexto(texto: String) {
+        revisarEnlaces(texto)
+        _estado.update { it.copy(abrirEnlaces = true) }
+    }
+
+    fun revisarEnlaces(texto: String) = _estado.update {
+        it.copy(textoEnlace = texto, enlaces = ReglasEnlace.revisar(texto), enlacesRevisados = true, notas = emptyMap())
+    }
+
+    private fun consultar(e: EnlaceRevisado, hacer: () -> Unit) {
+        _estado.update { it.copy(notas = it.notas + (e.url to "Consultando…")) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                hacer()
+            } catch (x: IOException) {
+                _estado.update { it.copy(notas = it.notas + (e.url to "No se pudo consultar: ${x.message ?: "sin conexión"}.")) }
+            }
+        }
+    }
+
+    fun verDestino(e: EnlaceRevisado) = consultar(e) {
+        val destino = Acortados.destino(e.url)
+        _estado.update { s ->
+            // Se revisa con el mensaje original, que también da pistas.
+            val nuevo = ReglasEnlace.analizar(destino, s.textoEnlace)
+            s.copy(
+                notas = s.notas + (e.url to "Lleva a ${nuevo.sitio}. Abajo está el resultado."),
+                enlaces = s.enlaces.map { if (it.url == e.url) it.copy(acortado = false) else it }.filterNot { it.url == nuevo.url } + nuevo,
+            )
+        }
+    }
+
+    fun buscarEnlace(e: EnlaceRevisado) = consultar(e) {
+        val malo = analizador.nube.enlacePeligroso(e.url)
+        _estado.update { s ->
+            s.copy(
+                notas = s.notas + (e.url to if (malo) "URLhaus lo tiene como peligroso." else "No está en URLhaus. Un enlace nuevo puede tardar en aparecer."),
+                enlaces = if (malo) s.enlaces.map { if (it.url == e.url) ReglasEnlace.confirmado(it) else it } else s.enlaces,
+            )
+        }
+    }
 
     private fun cambiar(paquete: String, f: (AppRevisada) -> AppRevisada) = _estado.update { e ->
         e.copy(apps = ordenar(e.apps.map { if (it.ficha.paquete == paquete) f(it) else it }))

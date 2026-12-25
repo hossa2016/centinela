@@ -90,6 +90,11 @@ class Vigilante : Service() {
             while (isActive) {
                 cola.trySend(Tarea.Accesos)
                 ponerseAlDia()
+                if (analizador.lista.toca()) try {
+                    analizador.actualizarLista()
+                } catch (e: Exception) {
+                    Log.w("Centinela", "No se pudo actualizar la lista", e)
+                }
                 delay(30 * 60_000L)
             }
         }
@@ -213,12 +218,15 @@ class Vigilante : Service() {
 
     private fun actualizarFija(texto: String) = notificar(FIJA, fija(texto))
 
-    private fun avisar(titulo: String, texto: String, tipo: String, valor: String) = notificar(
+    private fun avisar(titulo: String, texto: String, tipo: String, valor: String) {
+        analizador.historial.agregar(Alerta(System.currentTimeMillis(), titulo, texto, tipo, valor))
+        notificar(
         valor.hashCode(),
         NotificationCompat.Builder(this, "alertas").setSmallIcon(R.drawable.ic_aviso)
             .setContentTitle(titulo).setContentText(texto).setStyle(NotificationCompat.BigTextStyle().bigText(texto))
             .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).setContentIntent(abrir(tipo, valor)).build(),
-    )
+        )
+    }
 
     // Sin permiso de notificaciones, Android simplemente no la muestra.
     private fun notificar(id: Int, n: Notification) = getSystemService(NotificationManager::class.java).notify(id, n)

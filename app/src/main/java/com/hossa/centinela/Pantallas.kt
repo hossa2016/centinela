@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.text.format.DateFormat
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -72,6 +73,7 @@ fun Pantallas(modelo: Modelo) {
     val ctx = LocalContext.current
     var paquete by rememberSaveable { mutableStateOf<String?>(null) }
     var ruta by rememberSaveable { mutableStateOf<String?>(null) }
+    var extra by rememberSaveable { mutableStateOf<String?>(null) }
     val lista = rememberLazyListState()
 
     LaunchedEffect(e.aviso) {
@@ -84,9 +86,18 @@ fun Pantallas(modelo: Modelo) {
             modelo.abierto()
         }
     }
+    LaunchedEffect(e.abrirEnlaces) {
+        if (e.abrirEnlaces) {
+            paquete = null
+            ruta = null
+            extra = "enlaces"
+            modelo.abierto()
+        }
+    }
     val app = e.app(paquete)
     val archivo = e.archivos.find { it.archivo.path == ruta }
     val volver = { paquete = null; ruta = null }
+    BackHandler(extra != null && app == null && archivo == null) { extra = null }
     BackHandler(app != null || archivo != null) { volver() }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -94,6 +105,8 @@ fun Pantallas(modelo: Modelo) {
             when {
                 app != null -> DetalleApp(app, volver, { modelo.aceptarCambios(app) }) { modelo.confiar(app, it) }
                 archivo != null -> DetalleArchivo(archivo, volver) { modelo.borrar(archivo.archivo) }
+                extra == "enlaces" -> PantallaEnlaces(e, modelo) { extra = null }
+                extra == "historial" -> PantallaHistorial(e, modelo) { extra = null }
                 else -> LazyColumn(
                     state = lista,
                     contentPadding = PaddingValues(20.dp),
@@ -101,6 +114,14 @@ fun Pantallas(modelo: Modelo) {
                 ) {
                     item { Resumen(e, modelo::analizar) }
                     if (!e.permisoArchivos && !e.analizando) item { PedirArchivos(ctx) }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton({ extra = "enlaces" }, Modifier.weight(1f)) { Text("Revisar enlace") }
+                            OutlinedButton({ extra = "historial" }, Modifier.weight(1f)) {
+                                Text(if (e.historial.isEmpty()) "Historial" else "Historial (${e.historial.size})")
+                            }
+                        }
+                    }
                     item { Vigilancia(e, modelo::vigilar) }
                     if (e.listo) {
                         val cambiadas = e.apps.filter { it.cambios.isNotEmpty() }
@@ -145,7 +166,17 @@ fun Pantallas(modelo: Modelo) {
                     }
                     if (!e.analizando) item { EnLinea(e, modelo::guardarClave) }
                     item {
-                        Texto("Lista de apps espía: Echap, stalkerware-indicators, licencia CC BY 4.0. Funciona sin internet.")
+                        Tarjeta {
+                            Text("Lista de apps espía", fontWeight = FontWeight.SemiBold)
+                            Texto(
+                                if (e.fechaLista == 0L) "Uso la que vino con la app. Se renueva sola cada semana."
+                                else "Actualizada el ${DateFormat.getMediumDateFormat(ctx).format(e.fechaLista)}. Se renueva sola cada semana.",
+                            )
+                            TextButton({ modelo.actualizarLista() }, enabled = !e.actualizandoLista) {
+                                Text(if (e.actualizandoLista) "Actualizando…" else "Actualizar ahora")
+                            }
+                            Texto("Fuente: Echap, stalkerware-indicators, licencia CC BY 4.0.")
+                        }
                     }
                 }
             }
@@ -196,7 +227,7 @@ private fun EnLinea(e: Estado, guardar: (String) -> Unit) = Tarjeta {
         e.problemaNube?.let { Text("La última consulta falló: $it.", color = Nivel.REVISAR.color()) }
         TextButton({ guardar("") }) { Text("Apagar y borrar la clave") }
     } else {
-        Texto("Opcional y apagada: sin clave, Centinela no se conecta a internet. MalwareBazaar da una clave gratis para uso personal.")
+        Texto("Opcional y apagada. Sin clave, Centinela solo se conecta para bajar la lista de apps espía y, si tú lo pides, para ver a dónde lleva un enlace acortado. La clave es gratis para uso personal.")
         TextButton({ abrir(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://auth.abuse.ch/"))) }) { Text("Conseguir la clave") }
         OutlinedTextField(
             clave, { clave = it }, Modifier.fillMaxWidth(), label = { Text("Clave de MalwareBazaar") },
@@ -396,7 +427,7 @@ private fun Detalle(
 }
 
 @Composable
-private fun Tarjeta(contenido: @Composable () -> Unit) = Surface(
+internal fun Tarjeta(contenido: @Composable () -> Unit) = Surface(
     Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant,
     contentColor = MaterialTheme.colorScheme.onSurface,
 ) { Column(Modifier.padding(16.dp)) { contenido() } }
@@ -408,7 +439,7 @@ private fun Titulo(t: String, detalle: String) = Column(Modifier.padding(top = 1
 }
 
 @Composable
-private fun Texto(t: String) = Text(t, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, lineHeight = 21.sp)
+internal fun Texto(t: String) = Text(t, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, lineHeight = 21.sp)
 
 private fun abrir(ctx: Context, i: Intent) = try {
     ctx.startActivity(i)
