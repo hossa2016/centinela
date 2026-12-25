@@ -40,7 +40,7 @@ espera("aviso de archivo nuevo", lambda: "prueba.txt: riesgo alto" in avisos(), 
 adb("push", "falsa.apk", "/sdcard/Documents/foto.jpg")
 espera("aviso de APK disfrazado", lambda: "foto.jpg: riesgo alto" in avisos(), 90)
 print(adb("install", "-r", "falsa.apk"))
-espera("aviso de app espía instalada", lambda: "App de espionaje conocida" in avisos(), 60)
+espera("aviso de app espía instalada", lambda: "Centinela: riesgo alto" in avisos(), 60)
 sh("cmd statusbar expand-notifications"); time.sleep(3); foto("3-avisos"); sh("cmd statusbar collapse"); time.sleep(2)
 tocar(r'text="Analizar ahora"')
 espera("análisis completo", lambda: "Analizar de nuevo" in pantalla(), 180); foto("4-resultado")
