@@ -20,8 +20,8 @@ object ListaEchap {
             when {
                 Regex("^- name *:.*").matches(l) -> { nombre = limpio(l.substringAfter(':')); seccion = "" }
                 Regex("^  [a-z0-9_]+:.*").matches(l) -> seccion = l.trim().substringBefore(':')
-                l.startsWith("  - ") && nombre.isNotEmpty() -> {
-                    val v = limpio(l.drop(4).substringBefore(" #"))
+                Regex("^ {2,}- .+").matches(l) && nombre.isNotEmpty() -> {
+                    val v = limpio(l.substringAfter("- ").substringBefore(" #"))
                     if (seccion == "packages") filas += "P\t$v\t$nombre"
                     if (seccion == "certificates" && v.uppercase() !in COMUNES) filas += "C\t${v.uppercase()}\t$nombre"
                 }
