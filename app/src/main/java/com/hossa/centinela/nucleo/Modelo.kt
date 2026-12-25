@@ -5,7 +5,8 @@ enum class Nivel { BAJO, REVISAR, PELIGRO }
 /** Una razón concreta, en lenguaje claro, por la que algo suma riesgo. */
 data class Hallazgo(val titulo: String, val explicacion: String, val puntos: Int)
 
-data class Informe(val puntaje: Int, val hallazgos: List<Hallazgo>) {
+/** [confirmado]: coincide con una lista de amenazas conocidas, no es solo una sospecha. */
+data class Informe(val puntaje: Int, val hallazgos: List<Hallazgo>, val confirmado: Boolean = false) {
     val nivel: Nivel
         get() = when {
             puntaje >= 60 -> Nivel.PELIGRO
@@ -14,9 +15,10 @@ data class Informe(val puntaje: Int, val hallazgos: List<Hallazgo>) {
         }
 
     companion object {
-        fun de(hallazgos: List<Hallazgo>, factor: Double = 1.0): Informe {
-            val total = (hallazgos.sumOf { it.puntos } * factor).toInt().coerceIn(0, 100)
-            return Informe(total, hallazgos.sortedByDescending { it.puntos })
+        /** Los [fijos] vienen de listas de amenazas conocidas y nunca se rebajan. */
+        fun de(hallazgos: List<Hallazgo>, factor: Double = 1.0, fijos: List<Hallazgo> = emptyList()): Informe {
+            val total = ((hallazgos.sumOf { it.puntos } * factor).toInt() + fijos.sumOf { it.puntos }).coerceIn(0, 100)
+            return Informe(total, (fijos + hallazgos).sortedByDescending { it.puntos }, fijos.isNotEmpty())
         }
     }
 }
@@ -40,6 +42,15 @@ data class FichaApp(
     val depurable: Boolean = false,
     val targetSdk: Int = 35,
     val firma: String = "",
+    val deFabrica: Boolean = false,
+    /** Certificados en SHA-1, como vienen en las listas públicas. */
+    val certificados: Set<String> = emptySet(),
+    /** SHA-256 del APK; vacío si no se calculó. */
+    val huella: String = "",
+    /** Nombre de la familia si está en la lista de apps espía. */
+    val espia: String? = null,
+    /** Descripción si está en MalwareBazaar. */
+    val malware: String? = null,
 ) {
     val controlaTelefono: Boolean
         get() = accesibilidadActiva || administrador || leeNotificaciones

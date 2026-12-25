@@ -33,7 +33,26 @@ object ReglasApp {
         "lulo bank", "dale!", "movii", "banco agrario", "banco caja social", "paypal", "binance",
     )
 
+    fun conocidos(espia: String?, malware: String?): List<Hallazgo> = listOfNotNull(
+        espia?.let {
+            Hallazgo(
+                "App de espionaje conocida",
+                "Coincide con «$it», de una lista pública de apps que se instalan para vigilar a otra persona. " +
+                    "Si crees que alguien te controla, ten en cuenta que quitarla puede avisarle: busca apoyo primero.", 90,
+            )
+        },
+        malware?.let {
+            Hallazgo(
+                "Está en una base de malware",
+                "Este archivo exacto aparece en MalwareBazaar" + (if (it.isBlank()) "." else " como «$it».") + " No lo abras y bórralo.", 100,
+            )
+        },
+    )
+
     fun evaluar(f: FichaApp): Informe {
+        val fijos = conocidos(f.espia, f.malware)
+        // Las apps de fábrica tienen permisos amplios por diseño: solo se mira quién controla el teléfono.
+        if (f.deFabrica) return Informe.de(control(f), 0.4, fijos)
         val h = mutableListOf<Hallazgo>()
         val nombre = simple(f.nombre)
         val verbo = if (f.instalada) "Puede" else "Si la instalas y aceptas sus permisos, podrá"
@@ -61,11 +80,8 @@ object ReglasApp {
             )
         }
 
-        if (f.accesibilidadActiva) h += Hallazgo(
-            "Puede ver y manejar tu pantalla",
-            "Tiene activo el permiso de accesibilidad: lee lo que aparece en pantalla y puede tocar botones por ti. " +
-                "Es el permiso que más usan los troyanos bancarios.", 45,
-        ) else if (f.declaraAccesibilidad && ENCIMA in f.pedidos) h += Hallazgo(
+        h += control(f)
+        if (!f.accesibilidadActiva && f.declaraAccesibilidad && ENCIMA in f.pedidos) h += Hallazgo(
             "Podría pedir el control de tu pantalla",
             "Está preparada para pedirte accesibilidad y para dibujar encima de otras apps. " +
                 "No actives accesibilidad si no sabes para qué la necesita.", 20,
@@ -90,14 +106,6 @@ object ReglasApp {
             "$verbo acceder a la vez a varios datos íntimos: micrófono, ubicación en segundo plano, " +
                 "llamadas, contactos o SMS.", 30,
         )
-        if (f.administrador) h += Hallazgo(
-            "Es administradora del teléfono",
-            "Puede bloquear la pantalla y no se deja desinstalar hasta que le quites ese permiso.", 20,
-        )
-        if (f.leeNotificaciones) h += Hallazgo(
-            "Lee tus notificaciones",
-            "Ve todo lo que te llega: chats, correos y códigos de verificación.", 15,
-        )
         if (ENCIMA in f.pedidos) h += Hallazgo(
             "Pide dibujar encima de otras apps",
             "Muchas apps lo usan para burbujas o ventanas flotantes, pero también sirve para tapar otra app " +
@@ -120,7 +128,23 @@ object ReglasApp {
             "Está compilada para desarrollo y queda menos protegida. Es normal en apps que tú mismo compilas.", 5,
         )
         // Una tienda ya revisó la app y muchas necesitan estos permisos: pesa menos, pero se muestra igual.
-        return Informe.de(h, if (f.deTienda) 0.4 else 1.0)
+        return Informe.de(h, if (f.deTienda) 0.4 else 1.0, fijos)
+    }
+
+    private fun control(f: FichaApp): List<Hallazgo> = buildList {
+        if (f.accesibilidadActiva) add(Hallazgo(
+            "Puede ver y manejar tu pantalla",
+            "Tiene activo el permiso de accesibilidad: lee lo que aparece en pantalla y puede tocar botones por ti. " +
+                "Es el permiso que más usan los troyanos bancarios.", 45,
+        ))
+        if (f.administrador) add(Hallazgo(
+            "Es administradora del teléfono",
+            "Puede bloquear la pantalla y no se deja desinstalar hasta que le quites ese permiso.", 20,
+        ))
+        if (f.leeNotificaciones) add(Hallazgo(
+            "Lee tus notificaciones",
+            "Ve todo lo que te llega: chats, correos y códigos de verificación.", 15,
+        ))
     }
 
     private fun simple(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD)

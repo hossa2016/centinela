@@ -9,11 +9,12 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.hossa.centinela"
+        // idPrueba solo lo usa la prueba en Android virtual para instalar una «app espía» falsa.
+        applicationId = (findProperty("idPrueba") as String?) ?: "com.hossa.centinela"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     signingConfigs {

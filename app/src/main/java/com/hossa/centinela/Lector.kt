@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import com.hossa.centinela.nucleo.FichaApp
@@ -23,12 +23,19 @@ class Lector(private val ctx: Context) {
         "com.sec.android.app.samsungapps", "com.huawei.appmarket",
     )
 
-    data class Lista(val analizar: List<String>, val deFabrica: Int)
+    fun apps(): List<String> =
+        pm.getInstalledApplications(0).map { it.packageName }.filter { it != ctx.packageName }
 
-    fun apps(): Lista {
-        val todas = pm.getInstalledApplications(0).filter { it.packageName != ctx.packageName }
-        val (fabrica, tuyas) = todas.partition { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 }
-        return Lista(tuyas.map { it.packageName }, fabrica.size)
+    /** Apps tuyas instaladas o actualizadas después de [desde]. */
+    fun appsDesde(desde: Long): List<String> = pm.getInstalledPackages(0).filter {
+        it.lastUpdateTime > desde && it.packageName != ctx.packageName &&
+            (it.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM == 0
+    }.map { it.packageName }
+
+    fun apkDe(paquete: String): File? = try {
+        File(pm.getApplicationInfo(paquete, 0).sourceDir)
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
     }
 
     fun instalada(paquete: String): Boolean = try {
@@ -45,6 +52,11 @@ class Lector(private val ctx: Context) {
         private val admins: Set<String> = ctx.getSystemService(DevicePolicyManager::class.java)
             ?.activeAdmins.orEmpty().map { it.packageName }.toSet()
         private val notificaciones: Set<String> = NotificationManagerCompat.getEnabledListenerPackages(ctx)
+
+        /** Todo el que controla algo, para notar cuando aparece uno nuevo. */
+        val accesos: Set<Pair<String, String>> =
+            accesibilidad.map { it to "accesibilidad" }.toSet() + notificaciones.map { it to "notificaciones" } +
+                admins.map { it to "administrador" }
 
         fun ficha(paquete: String): FichaApp? {
             val info = try {
@@ -76,6 +88,7 @@ class Lector(private val ctx: Context) {
         val concedidos = pedidos.filterIndexed { i, _ ->
             estado != null && i < estado.size && estado[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0
         }
+        val firmas = info.signingInfo?.apkContentsSigners.orEmpty().map { it.toByteArray() }
         return FichaApp(
             paquete = info.packageName,
             nombre = ai.loadLabel(pm).toString().ifBlank { info.packageName },
@@ -87,8 +100,9 @@ class Lector(private val ctx: Context) {
                 .any { it.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE" },
             depurable = ai.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
             targetSdk = ai.targetSdkVersion,
-            firma = info.signingInfo?.apkContentsSigners.orEmpty()
-                .map { huella(it.toByteArray()) }.sorted().joinToString(","),
+            firma = firmas.map { resumen("SHA-256", it) }.sorted().joinToString(","),
+            certificados = firmas.map { resumen("SHA-1", it).uppercase() }.toSet(),
+            deFabrica = instalada && ai.flags and ApplicationInfo.FLAG_SYSTEM != 0,
         )
     }
 
@@ -107,18 +121,36 @@ class Lector(private val ctx: Context) {
         }
     }
 
-    private fun huella(b: ByteArray) =
-        MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+    private fun resumen(algoritmo: String, b: ByteArray) = hex(MessageDigest.getInstance(algoritmo).digest(b))
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 
-    fun archivos(): List<File> {
-        @Suppress("DEPRECATION")
-        val raiz = Environment.getExternalStorageDirectory()
-        return listOf(
-            "Download",
-            "WhatsApp/Media", "WhatsApp Business/Media",
-            "Android/media/com.whatsapp/WhatsApp/Media",
-            "Android/media/com.whatsapp.w4b/WhatsApp Business/Media",
-        ).map { File(raiz, it) }.filter { it.isDirectory }
-            .flatMap { d -> d.walkTopDown().filter { it.isFile }.toList() }
+    fun huella(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { e ->
+            val b = ByteArray(256 * 1024)
+            while (true) {
+                val n = e.read(b)
+                if (n < 0) break
+                md.update(b, 0, n)
+            }
+        }
+        return hex(md.digest())
+    }
+
+    /** Memoria interna y tarjeta SD. */
+    private fun raices(): List<File> =
+        ctx.getSystemService(StorageManager::class.java).storageVolumes.mapNotNull { it.directory }
+
+    /** Android/data y Android/obb son privadas de cada app: Android no deja verlas. */
+    private fun entrar(d: File) = d.name != ".thumbnails" && d.name != ".trashed" &&
+        !(d.parentFile?.name == "Android" && d.name in setOf("data", "obb"))
+
+    fun archivos(): Sequence<File> = raices().asSequence()
+        .flatMap { r -> r.walkTopDown().onEnter(::entrar).filter { it.isFile } }
+
+    /** Carpetas donde suelen caer archivos nuevos. */
+    fun carpetasVigiladas(): List<File> = raices().flatMap { r ->
+        r.walkTopDown().maxDepth(8).onEnter { entrar(it) && it.name != "DCIM" }
+            .filter { it.isDirectory }.take(1500).toList()
     }
 }

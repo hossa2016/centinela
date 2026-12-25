@@ -5,12 +5,7 @@ import android.content.Context
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.hossa.centinela.nucleo.FichaApp
-import com.hossa.centinela.nucleo.Informe
 import com.hossa.centinela.nucleo.Nivel
-import com.hossa.centinela.nucleo.ReglasApp
-import com.hossa.centinela.nucleo.ReglasArchivo
-import com.hossa.centinela.nucleo.Tipo
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,40 +14,54 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class AppRevisada(val ficha: FichaApp, val informe: Informe, val confiable: Boolean) {
-    val nivel get() = if (confiable) Nivel.BAJO else informe.nivel
-}
-
-data class ArchivoRevisado(val archivo: File, val tipo: Tipo, val app: FichaApp?, val informe: Informe)
-
 data class Estado(
     val analizando: Boolean = false,
     val paso: String = "",
     val avance: Float = 0f,
     val listo: Boolean = false,
     val permisoArchivos: Boolean = false,
+    val vigilancia: Boolean = false,
+    val conClave: Boolean = false,
+    val problemaNube: String? = null,
     val archivosIncluidos: Boolean = false,
     val apps: List<AppRevisada> = emptyList(),
+    /** Solo las de fábrica que tienen algo que mostrar. */
+    val fabrica: List<AppRevisada> = emptyList(),
+    val totalFabrica: Int = 0,
     /** Solo los archivos que piden atención. */
     val archivos: List<ArchivoRevisado> = emptyList(),
     val archivosRevisados: Int = 0,
     val sinLeer: Int = 0,
-    val deFabrica: Int = 0,
     val aviso: String? = null,
+    /** Lo que hay que abrir al llegar desde una notificación. */
+    val abrirPaquete: String? = null,
+    val abrirRuta: String? = null,
 ) {
-    val peligros get() = apps.count { it.nivel == Nivel.PELIGRO } + archivos.count { it.informe.nivel == Nivel.PELIGRO }
-    val porRevisar get() = apps.count { it.nivel == Nivel.REVISAR } + archivos.count { it.informe.nivel == Nivel.REVISAR }
+    private val niveles get() = (apps + fabrica).map { it.nivel } + archivos.map { it.informe.nivel }
+    val peligros get() = niveles.count { it == Nivel.PELIGRO }
+    val porRevisar get() = niveles.count { it == Nivel.REVISAR }
+    val total get() = niveles.size
+    fun app(paquete: String?) = (apps + fabrica).find { it.ficha.paquete == paquete }
 }
 
 class Modelo(app: Application) : AndroidViewModel(app) {
-    private val lector = Lector(app)
-    private val confianza = app.getSharedPreferences("confianza", Context.MODE_PRIVATE)
-    private val _estado = MutableStateFlow(Estado())
+    private val ctx: Context get() = getApplication()
+    private val analizador = Analizador.de(app)
+    private val lector = analizador.lector
+    private val _estado = MutableStateFlow(base())
     val estado = _estado.asStateFlow()
 
-    /** Al volver a la app: quita lo desinstalado y mira si ya hay permiso. */
+    private fun base() = Estado(
+        permisoArchivos = Environment.isExternalStorageManager(),
+        vigilancia = Vigilante.activada(ctx), conClave = analizador.nube.clave.isNotEmpty(),
+    )
+
+    /** Al volver a la app: quita lo desinstalado, mira permisos y reanuda la vigilancia si el sistema la cerró. */
     fun alVolver() {
-        _estado.update { it.copy(permisoArchivos = Environment.isExternalStorageManager()) }
+        val permiso = Environment.isExternalStorageManager()
+        val nuevo = permiso && !_estado.value.permisoArchivos
+        _estado.update { it.copy(permisoArchivos = permiso) }
+        if (Vigilante.activada(ctx) && (!Vigilante.activo || nuevo)) Vigilante.arrancar(ctx)
         if (_estado.value.analizando) return
         viewModelScope.launch {
             val paquetes = _estado.value.apps.map { it.ficha.paquete }
@@ -61,43 +70,55 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun vigilar(si: Boolean) {
+        Vigilante.activar(ctx, si)
+        _estado.update { it.copy(vigilancia = si) }
+    }
+
+    fun guardarClave(clave: String) {
+        analizador.nube.clave = clave
+        _estado.update {
+            it.copy(
+                conClave = clave.isNotBlank(), problemaNube = null,
+                aviso = if (clave.isBlank()) "Consulta en línea apagada" else "Clave guardada. Analiza de nuevo para usarla",
+            )
+        }
+    }
+
     fun analizar() {
         if (_estado.value.analizando) return
-        val conArchivos = Environment.isExternalStorageManager()
-        _estado.value = Estado(analizando = true, paso = "Preparando…", permisoArchivos = conArchivos)
+        _estado.value = base().copy(analizando = true, paso = "Preparando…")
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { trabajar(conArchivos) }
+                withContext(Dispatchers.IO) { trabajar(_estado.value.permisoArchivos) }
             } catch (e: Exception) {
-                _estado.value = Estado(
-                    permisoArchivos = conArchivos,
-                    aviso = "El análisis se interrumpió y no hay resultado. Inténtalo de nuevo.",
-                )
+                _estado.value = base().copy(aviso = "El análisis se interrumpió y no hay resultado. Inténtalo de nuevo.")
             }
         }
     }
 
     private fun trabajar(conArchivos: Boolean) {
-        val lista = lector.apps()
+        analizador.nube.reiniciar()
+        val paquetes = lector.apps()
         val control = lector.Control()
-        val apps = lista.analizar.mapIndexedNotNull { i, paquete ->
-            val ficha = control.ficha(paquete)
-            _estado.update { it.copy(paso = ficha?.nombre ?: paquete, avance = 0.5f * (i + 1) / lista.analizar.size) }
-            ficha?.let { AppRevisada(it, ReglasApp.evaluar(it), esConfiable(it)) }
+        val todas = paquetes.mapIndexedNotNull { i, p ->
+            _estado.update { it.copy(paso = "App ${i + 1} de ${paquetes.size}", avance = 0.5f * (i + 1) / paquetes.size) }
+            analizador.app(p, control)
         }
+        val (fabrica, tuyas) = todas.partition { it.ficha.deFabrica }
         val hallados = mutableListOf<ArchivoRevisado>()
         var revisados = 0
         var sinLeer = 0
         if (conArchivos) {
             _estado.update { it.copy(paso = "Buscando archivos…", avance = 0.5f) }
-            val archivos = lector.archivos()
+            val archivos = lector.archivos().toList()
             archivos.forEachIndexed { i, f ->
-                if (i % 25 == 0) _estado.update { it.copy(paso = f.name, avance = 0.5f + 0.5f * i / archivos.size) }
+                if (i % 50 == 0) _estado.update {
+                    it.copy(paso = "Archivo ${i + 1} de ${archivos.size}", avance = 0.5f + 0.5f * i / archivos.size)
+                }
                 try {
-                    val a = ReglasArchivo.analizar(f)
-                    val ficha = if (a.tipo == Tipo.APK) lector.fichaDeApk(f) else null
-                    val informe = Informe.de(a.hallazgos + (ficha?.let { ReglasApp.evaluar(it).hallazgos } ?: emptyList()))
-                    if (informe.nivel != Nivel.BAJO) hallados += ArchivoRevisado(f, a.tipo, ficha, informe)
+                    val a = analizador.archivo(f)
+                    if (a.informe.nivel != Nivel.BAJO) hallados += a
                     revisados++
                 } catch (e: Exception) {
                     sinLeer++
@@ -107,26 +128,55 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         _estado.update {
             it.copy(
                 analizando = false, listo = true, avance = 1f, archivosIncluidos = conArchivos,
-                apps = ordenar(apps), archivos = hallados.sortedByDescending { a -> a.informe.puntaje },
-                archivosRevisados = revisados, sinLeer = sinLeer, deFabrica = lista.deFabrica,
+                apps = ordenar(tuyas), fabrica = ordenar(fabrica.filter { a -> a.informe.hallazgos.isNotEmpty() }),
+                totalFabrica = fabrica.size, archivos = hallados.sortedByDescending { a -> a.informe.puntaje },
+                archivosRevisados = revisados, sinLeer = sinLeer, problemaNube = analizador.nube.problema,
             )
         }
     }
 
-    private fun ordenar(l: List<AppRevisada>) =
-        l.sortedWith(compareBy({ it.confiable }, { -it.informe.puntaje }, { it.ficha.nombre.lowercase() }))
+    private fun ordenar(l: List<AppRevisada>) = l.sortedWith(
+        compareByDescending<AppRevisada> { it.nivel }.thenBy { it.confiable }
+            .thenByDescending { it.informe.puntaje }.thenBy { it.ficha.nombre.lowercase() },
+    )
 
-    // La confianza va atada a la firma: si alguien cambia la app por otra, se pierde.
-    private fun esConfiable(f: FichaApp) = f.firma.isNotEmpty() && confianza.getString(f.paquete, null) == f.firma
-
-    fun confiar(paquete: String, si: Boolean) {
-        val f = _estado.value.apps.find { it.ficha.paquete == paquete }?.ficha ?: return
-        confianza.edit().apply { if (si) putString(paquete, f.firma) else remove(paquete) }.apply()
-        _estado.update { e ->
-            e.copy(apps = ordenar(e.apps.map {
-                if (it.ficha.paquete == paquete) it.copy(confiable = si && f.firma.isNotEmpty()) else it
-            }))
+    /** Llega de una notificación: revisa solo eso y lo abre. */
+    fun abrir(paquete: String?, ruta: String?) {
+        viewModelScope.launch {
+            val a = withContext(Dispatchers.IO) { paquete?.let { analizador.app(it) } }
+            val f = withContext(Dispatchers.IO) {
+                try { ruta?.let { analizador.archivo(File(it)) } } catch (e: Exception) { null }
+            }
+            _estado.update { e ->
+                when {
+                    a != null && a.ficha.deFabrica -> e.copy(
+                        fabrica = e.fabrica.filterNot { it.ficha.paquete == paquete } + a, abrirPaquete = paquete,
+                    )
+                    a != null -> e.copy(
+                        apps = ordenar(e.apps.filterNot { it.ficha.paquete == paquete } + a), abrirPaquete = paquete,
+                    )
+                    f != null -> e.copy(archivos = e.archivos.filterNot { it.archivo == f.archivo } + f, abrirRuta = ruta)
+                    else -> e.copy(aviso = "Eso ya no está en el teléfono")
+                }
+            }
         }
+    }
+
+    fun abierto() = _estado.update { it.copy(abrirPaquete = null, abrirRuta = null) }
+
+    private fun cambiar(paquete: String, f: (AppRevisada) -> AppRevisada) = _estado.update { e ->
+        e.copy(apps = ordenar(e.apps.map { if (it.ficha.paquete == paquete) f(it) else it }))
+    }
+
+    fun confiar(a: AppRevisada, si: Boolean) {
+        if (a.ficha.firma.isEmpty()) return
+        analizador.confiar(a.ficha, si)
+        cambiar(a.ficha.paquete) { it.copy(confiable = si) }
+    }
+
+    fun aceptarCambios(a: AppRevisada) {
+        analizador.guardar(a.ficha)
+        cambiar(a.ficha.paquete) { it.copy(cambios = emptyList()) }
     }
 
     fun borrar(archivo: File) {

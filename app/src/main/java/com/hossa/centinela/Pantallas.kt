@@ -1,13 +1,18 @@
 package com.hossa.centinela
 
+import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +38,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +57,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,7 +77,14 @@ fun Pantallas(modelo: Modelo) {
     LaunchedEffect(e.aviso) {
         e.aviso?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); modelo.avisoVisto() }
     }
-    val app = e.apps.find { it.ficha.paquete == paquete }
+    LaunchedEffect(e.abrirPaquete, e.abrirRuta) {
+        if (e.abrirPaquete != null || e.abrirRuta != null) {
+            paquete = e.abrirPaquete
+            ruta = e.abrirRuta
+            modelo.abierto()
+        }
+    }
+    val app = e.app(paquete)
     val archivo = e.archivos.find { it.archivo.path == ruta }
     val volver = { paquete = null; ruta = null }
     BackHandler(app != null || archivo != null) { volver() }
@@ -77,7 +92,7 @@ fun Pantallas(modelo: Modelo) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
             when {
-                app != null -> DetalleApp(app, volver) { modelo.confiar(app.ficha.paquete, it) }
+                app != null -> DetalleApp(app, volver, { modelo.aceptarCambios(app) }) { modelo.confiar(app, it) }
                 archivo != null -> DetalleArchivo(archivo, volver) { modelo.borrar(archivo.archivo) }
                 else -> LazyColumn(
                     state = lista,
@@ -86,7 +101,15 @@ fun Pantallas(modelo: Modelo) {
                 ) {
                     item { Resumen(e, modelo::analizar) }
                     if (!e.permisoArchivos && !e.analizando) item { PedirArchivos(ctx) }
+                    item { Vigilancia(e, modelo::vigilar) }
                     if (e.listo) {
+                        val cambiadas = e.apps.filter { it.cambios.isNotEmpty() }
+                        if (cambiadas.isNotEmpty()) {
+                            item { Titulo("Cambiaron", "Apps que ahora piden o pueden hacer algo nuevo") }
+                            items(cambiadas, key = { "cambio:" + it.ficha.paquete }) {
+                                Fila(it.ficha.nombre, it.cambios.first(), it.nivel, it.informe.puntaje) { paquete = it.ficha.paquete }
+                            }
+                        }
                         val control = e.apps.filter { it.ficha.controlaTelefono }
                         if (control.isNotEmpty()) {
                             item { Titulo("Tienen control del teléfono", "Accesibilidad, administrador o notificaciones") }
@@ -96,7 +119,7 @@ fun Pantallas(modelo: Modelo) {
                             item {
                                 Titulo(
                                     "Archivos",
-                                    "${e.archivosRevisados} revisados en Descargas y WhatsApp" +
+                                    "${e.archivosRevisados} revisados en la memoria del teléfono" +
                                         if (e.sinLeer > 0) ". ${e.sinLeer} no se pudieron leer" else "",
                                 )
                             }
@@ -108,13 +131,78 @@ fun Pantallas(modelo: Modelo) {
                             }
                         }
                         item {
-                            Titulo("Tus apps", "${e.apps.size} revisadas. No se incluyen ${e.deFabrica} que venían de fábrica")
+                            Titulo("Tus apps", "${e.apps.size} revisadas")
                         }
                         items(e.apps, key = { it.ficha.paquete }) { FilaApp(it, false) { paquete = it.ficha.paquete } }
+                        item {
+                            Titulo(
+                                "De fábrica",
+                                "${e.totalFabrica} revisadas. Tienen permisos amplios por diseño, así que solo miro cuáles controlan el teléfono",
+                            )
+                        }
+                        if (e.fabrica.isEmpty()) item { Texto("Ninguna tiene control especial.") }
+                        items(e.fabrica, key = { "fabrica:" + it.ficha.paquete }) { FilaApp(it, true) { paquete = it.ficha.paquete } }
+                    }
+                    if (!e.analizando) item { EnLinea(e, modelo::guardarClave) }
+                    item {
+                        Texto("Lista de apps espía: Echap, stalkerware-indicators, licencia CC BY 4.0. Funciona sin internet.")
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Vigilancia(e: Estado, cambiar: (Boolean) -> Unit) = Tarjeta {
+    val ctx = LocalContext.current
+    val pedir = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { si ->
+        cambiar(true)
+        if (!si) Toast.makeText(ctx, "Sin notificaciones no podré avisarte", Toast.LENGTH_LONG).show()
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text("Vigilancia automática", fontWeight = FontWeight.SemiBold)
+            Texto(
+                if (!e.vigilancia) "Apagada. Al activarla reviso cada app y archivo que llegue y te aviso."
+                else if (!e.permisoArchivos) "Activa solo para apps. Falta el permiso de archivos."
+                else "Activa para apps y archivos nuevos.",
+            )
+        }
+        Switch(e.vigilancia, { si ->
+            if (si && Build.VERSION.SDK_INT >= 33) pedir.launch(Manifest.permission.POST_NOTIFICATIONS) else cambiar(si)
+        })
+    }
+    if (e.vigilancia) {
+        Texto("Para que el sistema no la cierre:")
+        if (Build.MANUFACTURER.equals("xiaomi", ignoreCase = true)) TextButton({
+            abrir(ctx, Intent().setComponent(ComponentName(
+                "com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            )))
+        }) { Text("Activar inicio automático") }
+        TextButton({ abrir(ctx, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
+            Text("Quitar restricción de batería")
+        }
+    }
+}
+
+@Composable
+private fun EnLinea(e: Estado, guardar: (String) -> Unit) = Tarjeta {
+    val ctx = LocalContext.current
+    var clave by rememberSaveable { mutableStateOf("") }
+    Text("Virus conocidos en línea", fontWeight = FontWeight.SemiBold)
+    if (e.conClave) {
+        Texto("Activa. Consulto en MalwareBazaar la huella de los instaladores, de los archivos sospechosos y de las apps que no son de tienda. Nunca envío el archivo.")
+        e.problemaNube?.let { Text("La última consulta falló: $it.", color = Nivel.REVISAR.color()) }
+        TextButton({ guardar("") }) { Text("Apagar y borrar la clave") }
+    } else {
+        Texto("Opcional y apagada: sin clave, Centinela no se conecta a internet. MalwareBazaar da una clave gratis para uso personal.")
+        TextButton({ abrir(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://auth.abuse.ch/"))) }) { Text("Conseguir la clave") }
+        OutlinedTextField(
+            clave, { clave = it }, Modifier.fillMaxWidth(), label = { Text("Clave de MalwareBazaar") },
+            singleLine = true, visualTransformation = PasswordVisualTransformation(),
+        )
+        OutlinedButton({ guardar(clave); clave = "" }, Modifier.padding(top = 10.dp), enabled = clave.isNotBlank()) { Text("Guardar clave") }
     }
 }
 
@@ -139,7 +227,7 @@ private fun Resumen(e: Estado, analizar: () -> Unit) {
         Text(
             when {
                 e.analizando -> e.paso
-                !e.listo -> "Revisa tus apps y los archivos que te llegan. Todo se analiza en el teléfono."
+                !e.listo -> "Revisa tus apps y los archivos que te llegan. Tus archivos no salen del teléfono."
                 e.peligros > 0 -> "Empieza por lo que está en rojo y lee por qué salió antes de borrar."
                 e.porRevisar > 0 -> "No vi nada de riesgo alto. Mira si reconoces lo que está en amarillo."
                 else -> "No encontré señales de riesgo en lo que revisé. Mantén también activo Play Protect."
@@ -169,7 +257,7 @@ private fun Anillo(e: Estado) {
         drawArc(fondo, 0f, 360f, false, origen, tam, style = trazo)
         if (e.analizando) drawArc(azul, -90f, 360f * e.avance, false, origen, tam, style = trazo)
         else if (e.listo) {
-            val total = e.apps.size + e.archivos.size
+            val total = e.total
             val partes = listOf(alto to e.peligros, medio to e.porRevisar, bajo to total - e.peligros - e.porRevisar)
                 .filter { it.second > 0 }
             val corte = if (partes.size > 1) 4f else 0f
@@ -188,7 +276,7 @@ private fun Anillo(e: Estado) {
 @Composable
 private fun PedirArchivos(ctx: Context) = Tarjeta {
     Text("Falta revisar los archivos", fontWeight = FontWeight.SemiBold)
-    Texto("Para mirar Descargas y WhatsApp, Android exige el permiso «Acceso a todos los archivos». Centinela no tiene internet, así que no puede enviarlos a nadie.")
+    Texto("Para mirar Descargas, WhatsApp, Telegram y las demás carpetas, Android exige el permiso «Acceso a todos los archivos». Se revisan aquí y nunca se envían.")
     OutlinedButton({
         abrir(ctx, Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
     }, Modifier.padding(top = 10.dp)) { Text("Dar permiso") }
@@ -202,8 +290,8 @@ private fun FilaApp(a: AppRevisada, control: Boolean, tocar: () -> Unit) {
             "accesibilidad".takeIf { f.accesibilidadActiva },
             "administrador".takeIf { f.administrador },
             "notificaciones".takeIf { f.leeNotificaciones },
-        ).joinToString(", ").replaceFirstChar { it.uppercase() }
-        a.confiable -> "Marcada como de confianza"
+        ).joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { a.informe.hallazgos.firstOrNull()?.titulo.orEmpty() }
+        a.confiable && !a.informe.confirmado -> "Marcada como de confianza"
         else -> a.informe.hallazgos.firstOrNull()?.titulo ?: "Sin señales de riesgo"
     }
     Fila(f.nombre, detalle, a.nivel, a.informe.puntaje, tocar)
@@ -232,23 +320,32 @@ private fun Fila(nombre: String, detalle: String, nivel: Nivel, puntaje: Int, to
 }
 
 @Composable
-private fun DetalleApp(a: AppRevisada, volver: () -> Unit, confiar: (Boolean) -> Unit) {
+private fun DetalleApp(a: AppRevisada, volver: () -> Unit, aceptar: () -> Unit, confiar: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     val f = a.ficha
     val uri = Uri.parse("package:${f.paquete}")
     Detalle(
-        f.nombre, "${f.paquete}\nVersión ${f.version}\n" + if (f.deTienda) "Instalada desde una tienda" else "Instalada por fuera de una tienda",
-        if (a.confiable) "De confianza" else a.nivel.texto, a.nivel, a.informe.puntaje, a.informe.hallazgos, volver,
+        f.nombre, "${f.paquete}\nVersión ${f.version}\n" + when {
+            f.deFabrica -> "Venía de fábrica"
+            f.deTienda -> "Instalada desde una tienda"
+            else -> "Instalada por fuera de una tienda"
+        },
+        if (a.confiable && !a.informe.confirmado) "De confianza" else a.nivel.texto, a.nivel, a.informe.puntaje, a.informe.hallazgos, volver,
     ) {
-        if (f.administrador) Texto("Para desinstalarla, primero quítale el permiso de administrador en los ajustes de seguridad.")
-        Button({ abrir(ctx, Intent(Intent.ACTION_DELETE, uri)) }, Modifier.fillMaxWidth()) { Text("Desinstalar") }
+        if (a.cambios.isNotEmpty()) Tarjeta {
+            Text("Cambió desde la última vez", fontWeight = FontWeight.SemiBold)
+            a.cambios.forEach { Texto(it) }
+            TextButton(aceptar) { Text("Entendido, es normal") }
+        }
+        if (f.administrador && !f.deFabrica) Texto("Para desinstalarla, primero quítale el permiso de administrador en los ajustes de seguridad.")
+        if (!f.deFabrica) Button({ abrir(ctx, Intent(Intent.ACTION_DELETE, uri)) }, Modifier.fillMaxWidth()) { Text("Desinstalar") }
         OutlinedButton(
             { abrir(ctx, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) }, Modifier.fillMaxWidth(),
         ) { Text("Ver y quitar permisos") }
         if (f.accesibilidadActiva) OutlinedButton(
             { abrir(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, Modifier.fillMaxWidth(),
         ) { Text("Abrir accesibilidad") }
-        TextButton({ confiar(!a.confiable) }, Modifier.fillMaxWidth()) {
+        if (!f.deFabrica) TextButton({ confiar(!a.confiable) }, Modifier.fillMaxWidth()) {
             Text(if (a.confiable) "Dejar de confiar" else "La conozco y confío en ella")
         }
     }
@@ -315,6 +412,8 @@ private fun Texto(t: String) = Text(t, color = MaterialTheme.colorScheme.onSurfa
 
 private fun abrir(ctx: Context, i: Intent) = try {
     ctx.startActivity(i)
+} catch (e: SecurityException) {
+    Toast.makeText(ctx, "Tu teléfono no deja abrir esa pantalla desde aquí", Toast.LENGTH_LONG).show()
 } catch (e: ActivityNotFoundException) {
     Toast.makeText(ctx, "Tu teléfono no tiene esa pantalla de ajustes", Toast.LENGTH_LONG).show()
 }

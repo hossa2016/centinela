@@ -75,4 +75,30 @@ class ReglasTest {
         assertTrue(ReglasArchivo.analizar(archivo("v.txt", ByteArray(0))).hallazgos.isEmpty())
         assertEquals(Nivel.PELIGRO, nivel(ReglasArchivo.analizar(archivo("a\u202Egpj.x", ByteArray(3)))))
     }
+
+    private val lista by lazy { Conocidas(File("src/main/assets/espias.tsv").let { if (it.exists()) it else File("app/" + it.path) }.readLines().asSequence()) }
+
+    @Test fun listaDeEspiasCarga() {
+        assertTrue(lista.total > 4000)
+        assertEquals("TheTruthSpy", lista.app(FichaApp("com.apspy.app", "Sync")))
+        assertEquals("TheTruthSpy", lista.app(FichaApp("x.y", "Sync", certificados = setOf("31A6ECECD97CF39BC4126B8745CD94A7C30BF81C"))))
+        assertNull(lista.app(FichaApp("com.whatsapp", "WhatsApp")))
+        assertNull(lista.app(FichaApp("x.y", "S", deFabrica = true, certificados = setOf("31A6ECECD97CF39BC4126B8745CD94A7C30BF81C"))))
+    }
+    @Test fun espiaDeTiendaNoSeRebaja() {
+        val i = app(FichaApp("a.b", "X", deTienda = true, espia = "Y"))
+        assertEquals(Nivel.PELIGRO, i.nivel); assertTrue(i.confirmado)
+    }
+    @Test fun appDeFabricaConMuchosPermisosNoAlerta() {
+        val per = setOf(p + "READ_SMS", p + "SYSTEM_ALERT_WINDOW", p + "SEND_SMS")
+        assertTrue(app(FichaApp("com.android.mms", "Mensajes", deFabrica = true, pedidos = per, concedidos = per)).hallazgos.isEmpty())
+    }
+    @Test fun cambios() {
+        val v1 = FichaApp("a.b", "X", firma = "A", pedidos = setOf(p + "INTERNET"))
+        val foto = Cambios.foto(v1)
+        assertTrue(Cambios.comparar(foto, v1).isEmpty())
+        assertTrue(Cambios.comparar(foto, v1.copy(pedidos = v1.pedidos + (p + "VIBRATE"))).isEmpty())
+        assertEquals(listOf("Ahora pide permiso para leer tus SMS."), Cambios.comparar(foto, v1.copy(pedidos = v1.pedidos + (p + "READ_SMS"))))
+        assertEquals(2, Cambios.comparar(foto, v1.copy(firma = "B", accesibilidadActiva = true)).size)
+    }
 }
