@@ -158,7 +158,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
                         aviso = analizador.historial.leer().any { it.valor == f.path }
                     }
                     val s = (System.currentTimeMillis() - inicio + 999) / 1000
-                    if (aviso) "Funciona: detectó el archivo de prueba en $s s. Debió llegarte una notificación."
+                    if (aviso) "Funciona: detectó el archivo de prueba en $s\u00A0s. Debió llegarte una notificación."
                     else "No reaccionó en 45 segundos. Apaga y enciende la vigilancia, y revisa el inicio automático y la batería."
                 } catch (e: IOException) {
                     "No pude crear el archivo de prueba en Descargas."

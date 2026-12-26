@@ -118,6 +118,7 @@ fun Pantallas(modelo: Modelo) {
                     item { Cabecera(e, modelo) }
                     if (!e.listo && !e.analizando && e.fecha == 0L) item { PrimerosPasos(e, modelo) }
                     if (e.listo && !e.archivosIncluidos) item { FaltanArchivos(e, modelo) }
+                    if (e.listo) porRevisar(e, { paquete = it }, { ruta = it })
                     if (e.fecha != 0L || e.listo) item { Vigilancia(e, modelo) }
                     item {
                         val juntos = LocalDensity.current.fontScale <= 1.3f
@@ -131,30 +132,30 @@ fun Pantallas(modelo: Modelo) {
                         }
                     }
                     item { Secundario("Ajustes y respaldo", Modifier.fillMaxWidth()) { pantalla = "ajustes" } }
-                    if (e.listo) resultados(e, { paquete = it }, { ruta = it })
+                    if (e.listo) resultados(e) { paquete = it }
                 }
             }
         }
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.resultados(e: Estado, verApp: (String) -> Unit, verArchivo: (String) -> Unit) {
+private fun androidx.compose.foundation.lazy.LazyListScope.porRevisar(e: Estado, verApp: (String) -> Unit, verArchivo: (String) -> Unit) {
     val todas = e.apps + e.fabrica
     val appsMalas = todas.filter { it.nivel != Nivel.BAJO }
     // Una sola lista, de lo más grave a lo menos, sin repetir.
     val revisar = (appsMalas.map { it to it.informe.puntaje } + e.archivos.map { it to it.informe.puntaje }).sortedByDescending { it.second }
-    item {
-        Titulo(
-            if (revisar.isEmpty()) "Nada por revisar" else "Para revisar (${revisar.size})",
-            if (revisar.isEmpty()) null else "Lo más grave va primero. Toca cada uno para ver el motivo.",
-        )
-    }
+    if (revisar.isEmpty()) return
+    item { Titulo("Para revisar (${revisar.size})", "Lo más grave va primero. Toca cada uno para ver el motivo.") }
     items(revisar, key = { (x, _) -> if (x is AppRevisada) "a:" + x.ficha.paquete else "f:" + (x as ArchivoRevisado).archivo.path }) { (x, _) ->
         if (x is AppRevisada) Fila(x.ficha.nombre, x.informe.hallazgos.first().titulo, x.nivel) { verApp(x.ficha.paquete) }
         else if (x is ArchivoRevisado) Fila(
             Textos.visible(x.archivo.name, 80), x.informe.hallazgos.firstOrNull()?.titulo.orEmpty(), x.informe.nivel,
         ) { verArchivo(x.archivo.path) }
     }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.resultados(e: Estado, verApp: (String) -> Unit) {
+    val todas = e.apps + e.fabrica
     val cambiadas = todas.filter { it.cambios.isNotEmpty() && it.nivel == Nivel.BAJO }
     if (cambiadas.isNotEmpty()) {
         item { Titulo("Cambiaron", "Ahora piden o pueden hacer algo nuevo") }
