@@ -176,13 +176,32 @@ class Lector(private val ctx: Context) {
         return salida.toList()
     }
 
-    /** Saca el instalador principal de un .xapk o .apks a un archivo temporal, usa [ver] con él y lo borra. */
-    fun <T> conApkInterno(paquete: File, ver: (File) -> T): T? {
+    /** Borra temporales de una revisión que el sistema cortó a la mitad. */
+    fun limpiarTemporales() = ctx.cacheDir.listFiles { f -> f.name.startsWith("interno") }?.forEach { it.delete() }
+
+    /**
+     * Fichas de todos los instaladores que trae un .xapk o .apks: uno grande y limpio podría tapar a otro peligroso.
+     * Devuelve null si algo no se pudo leer, para no darlo por bueno.
+     */
+    fun fichasInternas(paquete: File): List<FichaApp>? {
+        val fichas = mutableListOf<FichaApp>()
+        java.util.zip.ZipFile(paquete).use { z ->
+            val apks = z.entries().asSequence().take(20_000).filter { ReglasArchivo.extension(it.name) == "apk" }.toList()
+            if (apks.isEmpty() || apks.size > 60) return null
+            for (e in apks) {
+                // Las partes de idioma o pantalla («config.es.apk») no son apps completas y Android no las lee solas.
+                val f = conCopia(z, e, ::fichaDeApk)
+                if (f != null) fichas += f
+                else if (!Regex("(^|/)(split_)?config\\.").containsMatchIn(e.name) && !e.name.contains("split")) return null
+            }
+        }
+        return fichas.ifEmpty { null }
+    }
+
+    private fun <T> conCopia(z: java.util.zip.ZipFile, e: java.util.zip.ZipEntry, ver: (File) -> T): T? {
         val temporal = File.createTempFile("interno", ".apk", ctx.cacheDir)
         try {
-            java.util.zip.ZipFile(paquete).use { z ->
-                val apks = z.entries().asSequence().take(20_000).filter { ReglasArchivo.extension(it.name) == "apk" }.toList()
-                val e = apks.find { it.name == "base.apk" } ?: apks.maxByOrNull { it.size } ?: return null
+            run {
                 z.getInputStream(e).use { entra ->
                     temporal.outputStream().use { sale ->
                         val b = ByteArray(128 * 1024)

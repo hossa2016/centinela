@@ -5,8 +5,11 @@ enum class Nivel { BAJO, REVISAR, PELIGRO }
 /**
  * Una razón concreta, en lenguaje claro, por la que algo suma riesgo.
  * [pleno]: cuenta completa aunque la app venga de una tienda.
+ * [ciego]: no es una señal de peligro, sino algo que no se pudo revisar.
  */
-data class Hallazgo(val titulo: String, val explicacion: String, val puntos: Int, val pleno: Boolean = false)
+data class Hallazgo(
+    val titulo: String, val explicacion: String, val puntos: Int, val pleno: Boolean = false, val ciego: Boolean = false,
+)
 
 /** [confirmado]: coincide con una lista de amenazas conocidas, no es solo una sospecha. */
 data class Informe(val puntaje: Int, val hallazgos: List<Hallazgo>, val confirmado: Boolean = false) {
@@ -16,6 +19,10 @@ data class Informe(val puntaje: Int, val hallazgos: List<Hallazgo>, val confirma
             puntaje >= 25 -> Nivel.REVISAR
             else -> Nivel.BAJO
         }
+
+    /** Lo que preocupa es no haber podido mirar, no algo encontrado. «Riesgo bajo» sería mentira. */
+    val sinRevisar: Boolean
+        get() = nivel == Nivel.REVISAR && hallazgos.any { it.ciego } && hallazgos.filterNot { it.ciego }.sumOf { it.puntos } < 25
 
     companion object {
         /** Los [fijos] vienen de listas de amenazas conocidas y nunca se rebajan. */

@@ -82,7 +82,9 @@ object Acortados {
                 val sigue = c.getHeaderField("Location")
                 if (codigo !in 300..399 || sigue.isNullOrBlank())
                     throw IOException("El acortador no dijo a dónde lleva. Puede estar vencido o mostrar un aviso antes")
-                actual = URL(URL(actual), sigue).toString()
+                val destino = URL(URL(actual), sigue)
+                if (destino.protocol !in setOf("http", "https")) throw IOException("Lleva a una dirección que no es una página web")
+                actual = destino.toString()
             } catch (e: java.net.UnknownHostException) {
                 throw IOException("No hay conexión a internet")
             } finally {

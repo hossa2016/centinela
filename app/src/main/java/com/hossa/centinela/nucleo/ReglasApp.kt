@@ -23,7 +23,7 @@ object ReglasApp {
         "whatsapp" to setOf("com.whatsapp", "com.whatsapp.w4b"),
         "facebook" to setOf("com.facebook.katana", "com.facebook.lite"),
         "instagram" to setOf("com.instagram.android", "com.instagram.lite"),
-        "telegram" to setOf("org.telegram.messenger", "org.telegram.messenger.web"),
+        "telegram" to setOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram"),
         "google play" to setOf("com.android.vending", "com.google.android.gms"),
         "play store" to setOf("com.android.vending"),
         "play protect" to emptySet(),
@@ -32,24 +32,27 @@ object ReglasApp {
     private val DINERO = setOf(
         "nequi", "bancolombia", "daviplata", "davivienda", "davibank", "bbva", "banco de bogota", "banco popular",
         "av villas", "scotiabank", "colpatria", "nubank", "lulo bank", "movii", "banco agrario",
-        "banco caja social", "paypal", "binance", "mercado pago",
+        "banco caja social", "paypal", "binance", "mercado pago", "banco bogota", "banco de occidente", "rappipay", "bre-b",
     )
-    private val DINERO_EXACTO = setOf("nu", "dale!", "dale")
-    private val ENTIDADES = setOf("simit", "dian", "sisben", "runt", "fiscalia", "policia nacional", "colpensiones")
+    private val DINERO_EXACTO = setOf("nu", "dale!", "dale", "nu colombia", "nu cuenta", "nu bank")
+    private val ENTIDADES = setOf("simit", "dian", "sisben", "runt", "fiscalia", "policia nacional", "colpensiones", "registraduria")
 
     /** Firma de WhatsApp, en SHA-256 y SHA-1. */
     private val FIRMA_WHATSAPP = setOf(
         "3987d043d10aefaf5a8710b3671418fe57e0e19b653c9df82558feb5ffce5d44", "38A0F7D505FE18FEC64FBF343ECAAAF310DBD799",
     )
+    private val CIFRAS = mapOf('0' to 'o', '1' to 'i', '3' to 'e', '4' to 'a', '5' to 's')
+    /** Palabras que aparecen dentro de otras: «monochrome». */
+    private val SOLO_PALABRA = setOf("chrome", "colpatria")
     private val REMOTAS = listOf(
         "com.anydesk.", "com.teamviewer.", "com.carriez.flutter_hbb", "com.sand.airdroid", "com.sand.airmirror",
         "com.logmein.rescuemobile", "com.splashtop.streamer", "com.zoho.assist", "com.rsupport.",
     )
     private val CARNADA = Regex(
         "^(factura|actualizacion|actualizar|update|invitacion|citacion|comparendo|multa|fotomulta|comprobante|" +
-            "notificacion judicial|proteccion (de )?tarjeta|soporte tecnico|seguridad bancaria)\\b",
+            "notificacion judicial|proteccion (de )?tarjeta|mi tarjeta|soporte tecnico|seguridad bancaria)\\b",
     )
-    private val CREDITO = Regex("\\b(credito|creditos|prestamo|prestamos|plata|efectivo|cash|loan|dinero rapido)")
+    private val CREDITO = Regex("\\b(credi|prestamo|prestamos|plata|efectivo|cash|loan|dinero rapido)")
 
     fun conocidos(espia: String?, malware: String?, instalada: Boolean = true): List<Hallazgo> = listOfNotNull(
         espia?.let {
@@ -111,6 +114,10 @@ object ReglasApp {
                 "Pide ver todas tus apps e instalar otras. Así llega mucho malware: primero una app que parece normal " +
                     "y después la peligrosa.", 20,
             )
+            if (!f.emulaTarjeta && P + "NFC" in f.pedidos && Regex("\\b(tarjeta|datafono|pagos?)\\b").containsMatchIn(nombre)) h += Hallazgo(
+                "Podría leer tu tarjeta",
+                "Se llama como una app de pagos y usa el NFC. Hay estafas que piden acercar tu tarjeta al celular: no lo hagas.", 25,
+            )
             if (f.emulaTarjeta && P + "NFC" in f.pedidos) h += Hallazgo(
                 "Puede hacerse pasar por una tarjeta",
                 "Usa el NFC para imitar una tarjeta sin contacto. Hay estafas que piden acercar tu tarjeta al celular " +
@@ -140,12 +147,14 @@ object ReglasApp {
             "Es una app de soporte remoto legítima, pero es la favorita de las estafas por teléfono. " +
                 "Si alguien te llamó y te pidió instalarla, cuelga y desinstálala.", 30, pleno = true,
         )
-        val pideDatos = P + "READ_CONTACTS" in f.pedidos && ARCHIVOS.any { it in f.pedidos } &&
-            (SMS + setOf(P + "READ_CALL_LOG", P + "ACCESS_FINE_LOCATION", P + "ACCESS_COARSE_LOCATION")).any { it in f.pedidos }
+        val extras = listOf(
+            ARCHIVOS, SMS, setOf(P + "READ_CALL_LOG"), setOf(P + "ACCESS_FINE_LOCATION", P + "ACCESS_COARSE_LOCATION"),
+        ).count { grupo -> grupo.any { it in f.pedidos } }
+        val pideDatos = P + "READ_CONTACTS" in f.pedidos && extras >= 2
         if (pideDatos && CREDITO.containsMatchIn(nombre)) h += Hallazgo(
             "Se parece a una app de préstamos extorsivos",
-            "Ofrece dinero y pide tus contactos, tus fotos y otros datos. Las apps «gota a gota» los usan para " +
-                "amenazar a tus conocidos. Un banco no necesita tus fotos ni tus contactos.", 45, pleno = true,
+            "Ofrece dinero y pide tus contactos y otros datos personales. Las apps «gota a gota» los usan para " +
+                "amenazar a tus conocidos. Desconfía si te los exige para prestarte.", 45, pleno = true,
         )
         if (encima) h += Hallazgo(
             "Pide dibujar encima de otras apps",
@@ -179,10 +188,17 @@ object ReglasApp {
 
     /** ¿Es quien dice ser? Solo tiene sentido en apps que no vienen de una tienda. */
     private fun identidad(f: FichaApp, nombre: String, h: MutableList<Hallazgo>) {
-        fun nombra(marca: String) = Regex("(^|[^a-z0-9])" + Regex.escape(marca) + "($|[^a-z0-9])").containsMatchIn(nombre)
+        // «NequiApp», «GBWhatsApp», «Davi Plata» y «Bancol0mbia» también cuentan.
+        val pegado = nombre.map { CIFRAS[it] ?: it }.filter { it.isLetterOrDigit() }.joinToString("")
+        fun nombra(marca: String): Boolean {
+            val junta = marca.filter { it.isLetterOrDigit() }
+            return Regex("(^|[^a-z0-9])" + Regex.escape(marca) + "($|[^a-z0-9])").containsMatchIn(nombre) ||
+                (junta.length >= 5 && marca !in SOLO_PALABRA && junta in pegado)
+        }
         val marca = MARCAS.entries.firstOrNull { nombra(it.key) }
         // «Stickers para WhatsApp» habla de la marca, no se hace pasar por ella.
-        val complemento = Regex("\\b(para|for|de|to|en)\\s+(tu\\s+)?${Regex.escape(marca?.key ?: "-")}").containsMatchIn(nombre)
+        val complemento = Regex("\\b(para|for)\\s+(tu\\s+)?${Regex.escape(marca?.key ?: "-")}").containsMatchIn(nombre) &&
+            marca?.key !in setOf("play protect", "google play", "play store")
         when {
             marca != null && f.paquete !in marca.value && !complemento -> h += Hallazgo(
                 "Usa el nombre de otra app",

@@ -33,6 +33,9 @@ class Historial(ctx: Context) {
     @Synchronized
     fun exportar(): JSONArray = json(cargar())
 
+    /** Lanza JSONException si alguna alerta no tiene el formato esperado. */
+    fun comprobar(j: JSONArray) { desde(j) }
+
     @Synchronized
     fun importar(j: JSONArray) =
         guardar((desde(j) + cargar()).distinct().sortedBy { it.cuando }.takeLast(TOPE))

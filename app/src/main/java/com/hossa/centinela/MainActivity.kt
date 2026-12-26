@@ -33,6 +33,8 @@ class MainActivity : ComponentActivity() {
         }
         if (texto != null) return modelo.recibirTexto(texto.take(10_000).toString())
         val u = i.data?.takeIf { it.scheme == "centinela" } ?: return
+        // Solo valen los avisos propios: otra app no puede elegir qué ficha se abre con el botón de borrar a la vista.
+        if (i.getStringExtra("sello") != Vigilante.sello(this)) return
         when (u.fragment) {
             "paquete" -> modelo.abrir(u.schemeSpecificPart, null)
             "ruta" -> modelo.abrir(null, u.schemeSpecificPart)

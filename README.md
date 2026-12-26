@@ -14,12 +14,12 @@ App personal que revisa las apps y los archivos de un teléfono Android (11 o su
 
 | Qué | A quién | Cuándo |
 |---|---|---|
-| Nada: solo descarga la lista de apps espía | GitHub (Echap) | Cada semana |
+| Nada: solo descarga la lista de apps espía | GitHub (Echap) | Cada semana y al tocar «Actualizar ahora» |
 | El enlace acortado | El acortador | Si tocas «Ver a dónde lleva» |
-| Huella SHA-256, nunca el archivo | MalwareBazaar | Solo si pusiste tu clave |
+| Huella SHA-256 de instaladores, archivos sospechosos y apps que no son de tienda; nunca el archivo | MalwareBazaar | Solo si pusiste tu clave, que viaja en cada consulta y liga esas huellas a tu cuenta |
 | El enlace completo | URLhaus | Con tu clave y si tocas «Buscarlo en URLhaus» |
 
-Como en cualquier conexión, esos sitios ven tu dirección IP.
+Como en cualquier conexión, esos sitios ven tu dirección IP. El respaldo es un archivo legible con tus apps, sus permisos y el historial: guárdalo donde solo tú lo veas.
 
 ## Límites
 
@@ -29,6 +29,7 @@ las apps duales ni el segundo espacio, y no puede impedir una instalación: avis
 ## Firma
 
 El APK se firma con el secreto `LLAVE_CENTINELA` (el archivo PKCS12 en base64). Sin él, GitHub compila y prueba, pero no publica.
+La huella SHA-256 del certificado es `2cf6c7754ad77d7e827df56cc746cd4f4d21cbd2ade48c1d522319ab00ebbd8f`; el flujo la comprueba antes de publicar.
 
 ## Datos de terceros
 

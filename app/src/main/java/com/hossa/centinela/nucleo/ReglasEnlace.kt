@@ -7,21 +7,21 @@ data class EnlaceRevisado(val url: String, val sitio: String, val acortado: Bool
 object ReglasEnlace {
     /** Marca y los dominios desde los que sí escribe. */
     private val MARCAS = mapOf(
-        "nequi" to setOf("nequi.com.co", "nequi.com", "nequi.co"),
+        "nequi" to setOf("nequi.com.co", "nequi.com"),
         "bancolombia" to setOf(
-            "bancolombia.com", "bancolombia.com.co", "grupobancolombia.com", "transaccionesbancolombia.com", "bancol.co",
+            "bancolombia.com", "bancolombia.com.co", "grupobancolombia.com", "fundacionbancolombia.org", "transaccionesbancolombia.com", "bancol.co",
         ),
         "daviplata" to setOf("daviplata.com"),
         "davivienda" to setOf("davivienda.com"),
         "davibank" to setOf("davibank.com"),
         "bancodebogota" to setOf("bancodebogota.com", "bancodebogota.co", "bancodebogota.com.co"),
         "bancobogota" to setOf("bancodebogota.com", "bancodebogota.co"),
-        "bancopopular" to setOf("bancopopular.com.co", "popularenlinea.com"),
+        "bancopopular" to setOf("bancopopular.com.co"),
         "bancocajasocial" to setOf("bancocajasocial.com"),
         "bancoagrario" to setOf("bancoagrario.gov.co"),
         "bancocolombia" to setOf("bancolombia.com"),
         "avvillas" to setOf("avvillas.com.co"),
-        "bbva" to setOf("bbva.com", "bbva.com.co", "bbva.es", "bbva.mx", "bbva.pe", "bbvanet.com.co"),
+        "bbva" to setOf("bbva.com", "bbva.com.co", "bbva.es", "bbva.mx", "bbva.pe", "bbvanet.com.co", "bbvaresearch.com"),
         "scotiabank" to setOf("scotiabank.com", "scotiabank.com.mx", "scotiabank.com.pe", "scotiabankcolpatria.com"),
         "nubank" to setOf("nubank.com.br", "nu.com.co"),
         "simit" to setOf("simit.org.co", "fcm.org.co"),
@@ -29,18 +29,31 @@ object ReglasEnlace {
         "servientrega" to setOf("servientrega.com"),
         "interrapidisimo" to setOf("interrapidisimo.com"),
         "coordinadora" to setOf("coordinadora.com"),
-        "whatsapp" to setOf("whatsapp.com", "whatsapp.net"),
+        "whatsapp" to setOf("whatsapp.com", "whatsapp.net", "whatsappbusiness.com"),
         "facebook" to setOf("facebook.com", "facebook.net", "fbcdn.net", "facebookmail.com"),
         "instagram" to setOf("instagram.com", "cdninstagram.com", "fbcdn.net"),
-        "paypal" to setOf("paypal.com", "paypal.me", "paypalobjects.com"),
+        "paypal" to setOf("paypal.com", "paypal.me", "paypalobjects.com", "paypal-community.com"),
         "netflix" to setOf("netflix.com", "netflix.net", "nflxext.com"),
         "mercadolibre" to setOf(
             "mercadolibre.com", "mercadolibre.com.co", "mercadolibre.com.mx", "mercadolibre.com.ar", "mercadolibre.cl",
             "mercadolibre.com.pe", "mercadolibre.com.ec", "mercadolibre.com.ve", "mercadolibre.com.uy",
         ),
         "mercadopago" to setOf("mercadopago.com", "mercadopago.com.co", "mercadopago.com.mx", "mercadopago.com.ar", "mercadopago.cl"),
-        "falabella" to setOf("falabella.com", "falabella.com.co", "bancofalabella.com.co", "bancofalabella.com"),
+        "falabella" to setOf("falabella.com", "falabella.com.co", "bancofalabella.com.co"),
         "binance" to setOf("binance.com"),
+        "bancodeoccidente" to setOf("bancodeoccidente.com.co"),
+        "colpatria" to setOf("scotiabankcolpatria.com", "davibank.com"),
+        "lulobank" to setOf("lulobank.com"),
+        "avianca" to setOf("avianca.com"),
+        "ecopetrol" to setOf("ecopetrol.com.co"),
+        "registraduria" to emptySet(),
+        "ramajudicial" to emptySet(),
+        "icloud" to setOf("icloud.com"),
+    )
+    /** Marcas que tienen página propia en cada país: «marca.com.pe» no es una imitación. */
+    private val INTERNACIONALES = setOf(
+        "bbva", "scotiabank", "paypal", "mercadolibre", "mercadopago", "claro", "movistar", "tigo", "rappi", "falabella",
+        "netflix", "amazon", "google", "dhl", "avianca",
     )
     /** Palabras corrientes que también son marcas: solo cuentan como palabra completa y pesan menos. */
     private val COMUNES = mapOf(
@@ -49,12 +62,20 @@ object ReglasEnlace {
         "exito" to setOf("exito.com"),
         "pse" to setOf("pse.com.co"),
         "movistar" to setOf("movistar.com.co", "movistar.co", "movistar.com", "movistar.es"),
-        "rappi" to setOf("rappi.com.co", "rappi.com"),
-        "runt" to setOf("runt.com.co"),
+        "rappi" to setOf("rappi.com.co", "rappi.com", "rappi.app.link"),
+        "runt" to emptySet(),
         "sisben" to emptySet(),
         "472" to setOf("4-72.com.co", "472.com.co"),
+        "deprisa" to setOf("deprisa.com"),
+        "amazon" to setOf("amazon.com", "amazonaws.com"),
+        "google" to setOf("google.com", "googleapis.com", "googleusercontent.com", "google.dev"),
+        "dhl" to setOf("dhl.com"),
+        "enel" to setOf("enel.com.co", "enel.com"),
+        "epm" to setOf("epm.com.co"),
     )
     private val OFICIALES = (MARCAS.values + COMUNES.values).flatten().toSet()
+    /** Lo que suele ir pegado a una marca en una dirección falsa: «claropagos», «tigocolombia». */
+    private val PEGADAS = Regex("(pagos?|colombia|recargas?|promo(ciones)?|puntos|facturas?|ofertas?|bonos?|clientes?|enlinea|virtual|soporte|envios?)")
     /** Palabras reales que quedan a una letra de una marca. */
     private val PARECIDAS_BUENAS = setOf("finance", "balance")
     private val ACORTADORES = setOf(
@@ -72,13 +93,27 @@ object ReglasEnlace {
         "eltiempo.com", "elespectador.com", "infobae.com", "portafolio.co", "semana.com", "caracol.com.co", "bluradio.com",
         "noticiascaracol.com", "noticiasrcn.com", "rcnradio.com", "elcolombiano.com", "elheraldo.co", "elpais.com.co",
         "vanguardia.com", "larepublica.co", "pulzo.com", "wradio.com.co", "lafm.com.co", "eluniversal.com.co",
-        "publimetro.co", "asuntoslegales.com.co", "valoraanalitik.com", "colombiacheck.com", "youtube.com", "youtu.be",
-        "wikipedia.org", "google.com", "goo.gl", "facebook.com", "instagram.com", "x.com", "twitter.com", "tiktok.com",
+        "publimetro.co", "asuntoslegales.com.co", "valoraanalitik.com", "colombiacheck.com",
+        "wikipedia.org",
+    )
+    /** Sitios serios donde cualquiera publica: sirven de fachada, así que el mensaje sí cuenta. */
+    private val PLATAFORMAS = setOf(
+        "google.com", "goo.gl", "facebook.com", "instagram.com", "x.com", "twitter.com", "tiktok.com", "youtube.com", "youtu.be",
+        "dropbox.com", "wetransfer.com", "mediafire.com", "onedrive.live.com", "1drv.ms", "t.me", "telegram.me", "wa.me", "forms.gle",
+    )
+    /** Quien firma el mensaje y las páginas desde las que sí escribe. */
+    private val REMITENTES = MARCAS + COMUNES + mapOf(
+        "bancodebogota" to setOf("bancodebogota.com", "bancodebogota.co"),
+        "policianacional" to emptySet(), "policia" to emptySet(), "fiscalia" to emptySet(), "colpensiones" to emptySet(),
+        "secretariademovilidad" to emptySet(), "movilidad" to emptySet(), "juzgado" to emptySet(), "icbf" to emptySet(),
+        "prosperidadsocial" to emptySet(), "vanti" to setOf("grupovanti.com", "vanti.com.co"), "wom" to setOf("wom.co"),
+        "disney" to setOf("disneyplus.com", "disney.com"), "spotify" to setOf("spotify.com"), "apple" to setOf("apple.com", "icloud.com"),
+        "microsoft" to setOf("microsoft.com", "live.com", "office.com"), "fedex" to setOf("fedex.com"), "envia" to setOf("envia.co"),
     )
     private val TERMINACIONES = setOf(
         "top", "xyz", "icu", "cyou", "click", "buzz", "sbs", "cfd", "rest", "quest", "bond", "monster", "tk", "ml",
         "ga", "cf", "gq", "zip", "mov", "lol", "vip", "win", "loan", "mobi", "site", "online", "live", "shop", "store",
-        "support", "help", "digital", "world", "fun", "space", "website",
+        "support", "help", "lat", "digital", "world", "fun", "space", "website",
     )
     private val SEGUNDOS = setOf("com", "gov", "org", "edu", "net", "mil", "co", "gob", "nom")
     private val PRESION = listOf(
@@ -90,27 +125,37 @@ object ReglasEnlace {
     ).map(::Regex)
     private val GOBIERNO = Regex(
         "\\b(simit|dian|fotomultas?|foto multas?|comparendos?|multas? de transito|infraccion(es)? de transito|sisben|" +
-            "prosperidad social|renta ciudadana|fiscalia|colpensiones|runt)\\b",
+            "prosperidad social|renta ciudadana|mi casa ya|familias en accion|ingreso solidario|fiscalia|colpensiones|runt)\\b",
     )
     private val NOMBRADA = Regex(
         "\\b(nequi|bancolombia|daviplata|davivienda|davibank|bbva|banco de bogota|servientrega|interrapidisimo|" +
             "coordinadora|netflix|claro|movistar|tigo|falabella|mercado ?libre|mercado ?pago|paypal|whatsapp)\\b",
     )
+    /** Habla de algo tuyo: así se distingue «su cuenta fue bloqueada» de «págame por Nequi». */
+    private val TUYO = Regex(
+        "\\b(su|tu|sus|tus)\\s+([a-z]+\\s+){0,2}(cuentas?|facturas?|claves?|pedido|saldo|compra|linea|servicio|tarjetas?|datos|pagos?|" +
+            "paquete|envio|dinero|plata|usuario|perfil|suscripcion|afiliacion|whatsapp|token|cupo|credito|identidad|ingreso)\\b",
+    )
     private val PIDE = Regex(
-        "\\b(ingres[ae]|activ[ae]|activala|actuali[cz][ae]|pag[au]e?|verifi(ca|que)|valid[ae]|consult[ae]|vence|" +
-            "reclam[ae]|confirm[ae]|desbloque[ae]|registramos)\\b",
+        "\\b(ingres[ae]|activ[ae]|activala|actuali[cz][ae]|pag[au]e?|verifi(ca|que)|valid[ae]|consult[ae]|vence|cancel[ae]|descarg(a|ue)|renueva|renueve|apel[ae]|acept[ae]|" +
+            "reclam[ae]|confirm[ae]|desbloque[ae]|registramos|registrate|registrese|inscrib[ae]te|solicit[ae])\\b",
     )
     private val ENVIO = Regex(
         "\\b(paquete|envio|pedido|encomienda)\\b.{0,60}\\b(retenido|detenido|aduana|en espera|no pudo ser entregado|direccion incorrecta)\\b",
     )
-    private val TRABAJO = Regex("\\b(gana|ganas|ganar)\\b.{0,20}\\d.{0,25}\\b(diarios?|al dia|por dia)\\b|\\bdando (me gusta|like)")
+    private val TRABAJO = Regex("\\b(gana|ganas|ganar)\\b.{0,20}\\d.{0,25}\\b(diarios?|al dia|por dia)\\b|\\bdando (me gusta|like)|" +
+            "\\bhoja de vida\\b.{0,30}\\baprobada|\\d.{0,12}\\bpor hora\\b.{0,40}\\b(telegram|whatsapp|escrib)")
+    private val REGALO = Regex(
+        "\\bregal(a|an|amos|ando)\\b.{0,30}\\b(bonos?|mercados?|tarjetas?|tiquetes?|celulares?|dinero)\\b|\\bcompart(e|a)lo con \\d+|" +
+            "\\bcredito\\b.{0,15}\\b(pre)?aprobado\\b",
+    )
     private val FAMILIAR = Regex(
         "\\b(numero nuevo|nuevo numero|cambie de numero|se me (dano|perdio|cayo) el (celular|telefono))\\b",
     )
     private const val ETIQUETA = "[a-z0-9áéíóúñìа-яіѕјӏı-]"
     private val URL = Regex(
         "(?i)\\b(?:https?://|www\\.)[^\\s<>\"«»]{1,2000}|\\b(?:$ETIQUETA{1,63}\\.){1,10}(?:com|co|net|org|info|app|link|me|ly|" +
-            "dev|io|pro|page|cc|ru|cn|us|es|gl|gle|gd|gy|at|cl|mx|pe|asia|" + TERMINACIONES.joinToString("|") +
+            "dev|io|pro|page|cc|ru|cn|us|es|gl|gle|gd|gy|at|cl|mx|pe|asia|bio|biz|tv|club|life|center|today|email|cloud|tech|" + TERMINACIONES.joinToString("|") +
             ")(?![a-z0-9@])(?:[.-]$ETIQUETA{1,63}){0,10}(?:[/?#][^\\s<>\"«»]{0,2000})?",
     )
 
@@ -136,23 +181,36 @@ object ReglasEnlace {
         val base = dominio(ascii)
 
         // Google y otros envuelven el enlace real dentro del suyo.
-        if (base == "google.com" && ruta.startsWith("/url")) {
-            Regex("[?&](?:q|url)=([^&]+)").find(ruta)?.let { m ->
+        if ((base == "google.com" && ruta.startsWith("/url")) || (base == "facebook.com" && ruta.startsWith("/l.php")) ||
+            (base == "youtube.com" && ruta.startsWith("/redirect"))
+        ) {
+            Regex("[?&](?:q|url|u)=([^&]+)").find(ruta)?.let { m ->
                 val dentro = try { java.net.URLDecoder.decode(m.groupValues[1], "UTF-8") } catch (e: IllegalArgumentException) { "" }
                 if (dentro.startsWith("http") && dentro.length < conProtocolo.length) return analizar(dentro, mensaje)
             }
         }
 
+        if (base == "google.com" && ruta.startsWith("/amp/s/")) return analizar("https://" + ruta.removePrefix("/amp/s/"), mensaje)
+
         val h = mutableListOf<Hallazgo>()
-        val oficial = ascii == "gov.co" || ascii.endsWith(".gov.co") || base in OFICIALES
-        val prensa = base in PRENSA && ALOJAMIENTOS.none { ascii == it || ascii.endsWith(".$it") }
-        val marca = if (oficial || prensa) null else imitada(host)
-        val comun = if (oficial || prensa || marca != null) null else COMUNES.entries.firstOrNull { (m, _) ->
-            m in partes(host) || (m == "472" && "472" in Textos.plano(host).replace("-", ""))
-        }?.toPair()
+        val alojamiento = ALOJAMIENTOS.firstOrNull { ascii == it || ascii.endsWith(".$it") }
+        val alojado = alojamiento != null
+        val oficial = ascii == "gov.co" || ascii.endsWith(".gov.co") || ((base in OFICIALES || ascii in OFICIALES) && !alojado && base !in PLATAFORMAS)
+        val prensa = base in PRENSA && !alojado
+        val plataforma = base in PLATAFORMAS && !alojado
+        val conocido = oficial || prensa || plataforma
+        val pais = if (conocido) null else dePais(base)
+        // En «nequi.vercel.app» solo importa lo que puso quien hizo la página.
+        val propio = if (alojamiento != null) host.removeSuffix(alojamiento).trimEnd('.') else host
+        val marca = if (conocido || pais != null) null else imitada(propio)
+        val comun = if (conocido || pais != null || marca != null) null else COMUNES.entries.firstOrNull { (m, _) -> usa(propio, m) }?.toPair()
+        if (pais != null) h += Hallazgo(
+            "No es la página de Colombia",
+            "Parece la de ${pais.replaceFirstChar { it.uppercase() }} en otro país. Si te hablan de una cuenta colombiana, desconfía.", 15,
+        )
         (marca ?: comun)?.let { (nombre, buenos) ->
             h += Hallazgo(
-                "Se hace pasar por ${nombre.replaceFirstChar { it.uppercase() }}",
+                (if (marca != null) "Se hace pasar por " else "Usa el nombre de ") + nombre.replaceFirstChar { it.uppercase() },
                 "La dirección real es «$base», que no es una de las oficiales que conozco" +
                     (if (buenos.isEmpty()) ": las del Gobierno terminan en .gov.co." else " (${buenos.first()}).") +
                     " No escribas claves ni datos.", if (marca != null) 65 else 45,
@@ -162,15 +220,26 @@ object ReglasEnlace {
         val soloTexto = msj.replace(Textos.plano(enlace), " ")
         val sospechaMarca = marca != null || comun != null
         val libre = !oficial && !prensa
-        if (libre && !sospechaMarca) {
-            if (GOBIERNO.containsMatchIn(soloTexto)) h += Hallazgo(
+        val firma = if (libre) remitente(mensaje.replace(enlace, " ")) else null
+        // En Drive o Facebook también hay noticias y trámites: ahí hace falta que el mensaje hable de lo tuyo o firme como empresa.
+        val pide = PIDE.containsMatchIn(soloTexto) || TUYO.containsMatchIn(soloTexto)
+        if (libre && !sospechaMarca && firma != null && base !in firma.second &&
+            !(plataforma && base.substringBefore('.') == firma.first)
+        ) h += Hallazgo(
+            "Dice ser de una empresa o entidad, pero el enlace no es suyo",
+            "El mensaje viene firmado como «${Textos.visible(mensaje.replace(enlace, " ").trimStart().substringBefore(':'), 40)}», pero lleva a «$base», " +
+                "que no es una dirección suya que yo conozca. Entra tú escribiendo la página oficial.", 45,
+        ) else if (libre && !sospechaMarca) {
+            if (GOBIERNO.containsMatchIn(soloTexto) && (!plataforma || pide)) h += Hallazgo(
                 "Habla de multas o trámites, pero no lleva a una página oficial",
                 "Las páginas del Gobierno terminan en .gov.co, y el SIMIT está en fcm.org.co. Entra tú escribiendo la dirección.", 45,
-            ) else if (NOMBRADA.containsMatchIn(soloTexto) && PIDE.containsMatchIn(soloTexto)) h += Hallazgo(
+            ) else if (NOMBRADA.containsMatchIn(soloTexto) && TUYO.containsMatchIn(soloTexto) && pide &&
+                !(plataforma && base.substringBefore('.') in soloTexto)
+            ) h += Hallazgo(
                 "Nombra una empresa, pero lleva a otra página",
                 "El mensaje habla de una empresa conocida y te pide hacer algo, pero «$base» no es una dirección suya que yo conozca.", 40,
             )
-            if (ALOJAMIENTOS.any { ascii == it || ascii.endsWith(".$it") } || base.substringAfterLast('.') in TERMINACIONES) {
+            if (alojado || base.substringAfterLast('.') in TERMINACIONES) {
                 val enRuta = Textos.latino(ruta).split(Regex("[^a-z0-9]+"))
                 MARCAS.keys.firstOrNull { it in enRuta }?.let {
                     h += Hallazgo(
@@ -188,9 +257,13 @@ object ReglasEnlace {
             )
             if (ENVIO.containsMatchIn(soloTexto)) h += Hallazgo(
                 "Historia típica del paquete retenido",
-                "Las transportadoras no cobran por un enlace para liberar un envío. Busca tu guía en la página oficial.", 40,
+                "Es uno de los engaños más comunes. Antes de pagar algo, busca tu guía en la página oficial de la transportadora.", 40,
             )
         }
+        if (!oficial && !prensa && REGALO.containsMatchIn(soloTexto)) h += Hallazgo(
+            "Regalo o crédito demasiado fácil",
+            "Prometen algo gratis o un crédito ya aprobado para que des tus datos, compartas la cadena o consignes primero.", 35,
+        )
         if (TRABAJO.containsMatchIn(soloTexto)) h += Hallazgo(
             "Oferta de trabajo demasiado buena",
             "Prometer ganancias diarias por tareas fáciles es una estafa muy común: al final te piden consignar.", 40,
@@ -243,12 +316,37 @@ object ReglasEnlace {
 
     private fun partes(host: String) = Textos.latino(host).split('.', '-', '_').filter { it.isNotEmpty() }
 
+    /** Marca internacional con la terminación de un país: «bbva.com.ar», «scotiabank.cl». */
+    private fun dePais(base: String): String? {
+        val p = base.split('.')
+        val bien = p.size in 2..3 && p.last().length == 2 && (p.size == 2 || p[1] in setOf("com", "co"))
+        return p[0].takeIf { bien && it in INTERNACIONALES && base !in OFICIALES }
+    }
+
+    private fun usa(host: String, m: String): Boolean {
+        val partes = partes(host)
+        if (m == "472") return ("472" in partes || "4-72" in host) && base472(host)
+        return m in partes || partes.any { it.startsWith(m) && PEGADAS.matches(it.removePrefix(m)) || it.endsWith(m) && PEGADAS.matches(it.removeSuffix(m)) }
+    }
+
+    private fun base472(host: String) = "4-72" in host || Regex("env|pag|colombia|guia|paquete|rastre").containsMatchIn(host)
+
+    /** «Bancolombia:», «ENEL informa:», «Policía Nacional:» al comienzo del mensaje. */
+    private fun remitente(mensaje: String): Pair<String, Set<String>>? {
+        val inicio = Textos.latino(mensaje.trimStart().take(60))
+        val corte = Regex("^([a-z0-9 .+&-]{2,40}?)\\s*(:|,? (le |te )?(informa|recuerda|notifica|avisa)\\b)").find(inicio) ?: return null
+        val quien = corte.groupValues[1].filter { it.isLetterOrDigit() }
+        return REMITENTES.entries.firstOrNull { (m, _) -> quien == m || (m.length >= 5 && quien.startsWith(m)) }?.toPair()
+    }
+
     /** Marca que aparece en la dirección, escrita bien o con cambios de letras. */
     private fun imitada(host: String): Pair<String, Set<String>>? {
         val partes = partes(host)
         // El «1» se usa como «l» y también como «i».
         val disfraz = partes.flatMap { p -> listOf('l', 'i').map { uno -> p.map { c -> if (c == '1') uno else CIFRAS[c] ?: c }.joinToString("") } }
-            .plus(partes).filterNot { it in PARECIDAS_BUENAS }.distinct()
+            .plus(partes).filterNot { it in PARECIDAS_BUENAS }
+            // «rn» se ve como «m», «vv» como «w» y una i mayúscula como «l».
+            .flatMap { listOf(it, it.replace("rn", "m").replace("vv", "w"), it.replace('i', 'l'), it.replace('l', 'i')) }.distinct()
         val pegado = Textos.latino(host).replace("-", "")
         return MARCAS.entries.firstOrNull { (m, _) ->
             m in disfraz ||

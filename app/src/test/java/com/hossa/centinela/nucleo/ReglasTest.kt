@@ -140,4 +140,51 @@ class ReglasTest {
         assertEquals("sobran", emptyList<String>(), (filas.toSet() - incluida).take(5))
         assertFalse(ListaEchap.pareceCompleta(filas.take(1000)))
     }
+
+    private fun alterado(nombre: String): File {
+        val b = zip("tmp-$nombre", "AndroidManifest.xml", "classes.dex").readBytes()
+        for (i in 0 until b.size - 4) if (b[i] == 0x50.toByte() && b[i + 1] == 0x4B.toByte() && b[i + 2] == 1.toByte() && b[i + 3] == 2.toByte())
+            b[i + 8] = (b[i + 8].toInt() or 1).toByte()
+        return archivo(nombre, b)
+    }
+    private fun puntos(f: File) = Informe.de(ReglasArchivo.analizar(f).hallazgos)
+
+    @Test fun instaladoresAlteradosNuncaSonRiesgoBajo() {
+        assertNotEquals(Nivel.BAJO, puntos(alterado("a.apk")).nivel)
+        assertEquals(Nivel.PELIGRO, puntos(alterado("a.jpg")).nivel)
+        val apk = zip("limpio.apk", "AndroidManifest.xml", "classes.dex").readBytes()
+        assertNotEquals(Nivel.BAJO, puntos(archivo("prefijo.apk", "basura basura".toByteArray() + apk)).nivel)
+        assertNotEquals(Nivel.BAJO, puntos(archivo("eicar.apk", ReglasArchivo.EICAR.toByteArray() + apk)).nivel)
+        assertTrue(puntos(archivo("eicar2.apk", ReglasArchivo.EICAR.toByteArray() + apk)).hallazgos.none { "EICAR" in it.titulo })
+        assertNotEquals(Nivel.BAJO, puntos(archivo("no.apk", "hola".toByteArray())).nivel)
+    }
+    @Test fun comprimidosPorDentro() {
+        val apk = zip("x.apk", "AndroidManifest.xml", "classes.dex").readBytes()
+        fun con(nombre: String, interno: String, datos: ByteArray) = tmp.newFile(nombre).also { f ->
+            ZipOutputStream(f.outputStream()).use { it.putNextEntry(ZipEntry(interno)); it.write(datos) }
+        }
+        assertEquals(Nivel.PELIGRO, puntos(con("fotos.zip", "foto.jpg", apk)).nivel)
+        val hijo = con("hijo.zip", "a.apk", apk).readBytes()
+        assertNotEquals(Nivel.BAJO, puntos(con("padre.zip", "b.zip", hijo)).nivel)
+        assertEquals(Nivel.PELIGRO, puntos(con("doc.zip", "Factura.pdf.exe", ByteArray(9))).nivel)
+        assertEquals(Nivel.BAJO, puntos(con("tareas.zip", "tarea.docx", zip("t.docx", "word/document.xml").readBytes())).nivel)
+        assertTrue(puntos(archivo("v.rar", "Rar!1234".toByteArray())).sinRevisar)
+    }
+    @Test fun nombresPegados() {
+        listOf("GBWhatsApp", "NequiApp", "Bancol0mbia", "Davi Plata", "Banco Bogotá", "Servicio de Play Protect", "Nu Colombia")
+            .forEach { assertEquals(it, Nivel.PELIGRO, app(FichaApp("a.b", it, tieneIcono = true)).nivel) }
+        listOf("Stickers para WhatsApp", "Monochrome", "Iris", "RockPlay IA", "Cristal", "Calendario")
+            .forEach { assertEquals(it, Nivel.BAJO, app(FichaApp("a.b", it, tieneIcono = true)).nivel) }
+        assertEquals(Nivel.BAJO, app(FichaApp("org.thunderdog.challegram", "Telegram X", tieneIcono = true)).nivel)
+    }
+    @Test fun fachadasYRemitentes() {
+        listOf(
+            "Bancolombia: su cuenta fue bloqueada, verifique su cuenta en https://www.facebook.com/profile.php?id=1",
+            "DIAN: embargo de cuentas, descargue el expediente https://drive.google.com/file/d/1abc/view",
+            "https://l.facebook.com/l.php?u=https%3A%2F%2Fnequi-robo.com", "https://www.google.com/amp/s/nequi-robo.com",
+            "bancolombia-pagos.lat/ingreso", "https://claropagos.shop", "https://instagrarn.com",
+        ).forEach { assertNotEquals(it, Nivel.BAJO, nivelDe(it)) }
+        listOf("https://www.bbva.com.ar/", "https://claro.com.pe/", "https://d3k472xyz.cloudfront.net/foto.jpg", "https://www.bbvaresearch.com/")
+            .forEach { assertEquals(it, Nivel.BAJO, nivelDe(it)) }
+    }
 }

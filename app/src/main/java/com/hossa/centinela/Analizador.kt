@@ -5,6 +5,7 @@ import com.hossa.centinela.nucleo.Cambios
 import com.hossa.centinela.nucleo.Conocidas
 import com.hossa.centinela.nucleo.FichaApp
 import com.hossa.centinela.nucleo.Foto
+import com.hossa.centinela.nucleo.Hallazgo
 import com.hossa.centinela.nucleo.Informe
 import com.hossa.centinela.nucleo.Nivel
 import com.hossa.centinela.nucleo.ReglasApp
@@ -76,22 +77,33 @@ class Analizador private constructor(ctx: Context) {
     fun archivo(f: File): ArchivoRevisado {
         val a = ReglasArchivo.analizar(f)
         val programa = a.tipo in setOf(Tipo.APK, Tipo.PAQUETE, Tipo.DEX, Tipo.ELF, Tipo.EXE)
-        var ficha = when (a.tipo) {
-            Tipo.APK -> lector.fichaDeApk(f)
-            Tipo.PAQUETE -> try { lector.conApkInterno(f, lector::fichaDeApk) } catch (e: IOException) { null }
+        val instalador = a.tipo == Tipo.APK || a.tipo == Tipo.PAQUETE
+        var fichas = when (a.tipo) {
+            Tipo.APK -> lector.fichaDeApk(f)?.let(::listOf)
+            Tipo.PAQUETE -> try { lector.fichasInternas(f) } catch (e: IOException) { null } catch (e: SecurityException) { null }
             else -> null
-        }
+        }.orEmpty()
         var espia: String? = null
         var nube = Nube.Respuesta(null)
         if (programa || Informe.de(a.hallazgos).nivel != Nivel.BAJO) {
             val h = lector.huella(f)
-            ficha = ficha?.copy(huella = h)
-            espia = ficha?.let(conocidas::app) ?: conocidas.archivo(h)
+            fichas = fichas.map { it.copy(huella = h) }
+            espia = fichas.firstNotNullOfOrNull(conocidas::app) ?: conocidas.archivo(h)
             nube = this.nube.consultar(h)
         }
-        val deApp = ficha?.let { ReglasApp.evaluar(it).hallazgos }.orEmpty()
-        val informe = Informe.de(a.hallazgos + deApp, 1.0, ReglasApp.conocidos(espia, nube.malware, instalada = false))
-        return ArchivoRevisado(f, a.tipo, ficha, informe, nube.pendiente)
+        // De varios instaladores manda el más peligroso.
+        val peor = fichas.map { it to ReglasApp.evaluar(it) }.maxByOrNull { it.second.puntaje }
+        val ciego = if (instalador && peor == null) listOf(
+            Hallazgo(
+                "No pude revisar esta app por dentro",
+                "Android no logra leerla. Puede estar incompleta o alterada para que no la revisen. No la instales si no sabes de dónde salió.",
+                35, ciego = true,
+            ),
+        ) else emptyList()
+        val informe = Informe.de(
+            a.hallazgos + peor?.second?.hallazgos.orEmpty() + ciego, 1.0, ReglasApp.conocidos(espia, nube.malware, instalada = false),
+        )
+        return ArchivoRevisado(f, a.tipo, peor?.first, informe, nube.pendiente)
     }
 
     // La confianza va atada a la firma: si alguien cambia la app por otra, se pierde.
@@ -130,16 +142,36 @@ class Analizador private constructor(ctx: Context) {
             .put("historial", historial.exportar()).toString(1)
     }
 
-    /** Lanza JSONException si el archivo no es un respaldo de Centinela. */
-    fun importar(texto: String) {
+    /** Un respaldo ya comprobado, listo para que el usuario vea qué trae antes de aceptarlo. */
+    class Respaldo(val confianza: Map<String, String>, val memoria: Map<String, String>, val historial: JSONArray)
+
+    /** Lanza JSONException si el archivo no es un respaldo de Centinela. No cambia nada. */
+    fun leerRespaldo(texto: String): Respaldo {
         val j = JSONObject(texto)
         if (j.optInt("centinela") != 1) throw JSONException("No es un respaldo de Centinela")
-        val c = j.getJSONObject("confianza")
-        val m = j.getJSONObject("memoria")
-        historial.importar(j.getJSONArray("historial"))
-        confianza.edit().apply { c.keys().forEach { putString(it, c.getString(it)) } }.apply()
-        memoria.edit().apply { m.keys().forEach { putString(it, m.getString(it)) } }.apply()
+        fun mapa(o: JSONObject) = o.keys().asSequence().associateWith { k ->
+            o.get(k) as? String ?: throw JSONException("Valor inesperado en $k")
+        }
+        val h = j.getJSONArray("historial")
+        historial.comprobar(h)
+        return Respaldo(mapa(j.getJSONObject("confianza")), mapa(j.getJSONObject("memoria")), h)
     }
+
+    /** Devuelve los nombres de las apps a las que no les devolvió la confianza por salir hoy con riesgo alto. */
+    fun aplicarRespaldo(r: Respaldo): List<String> {
+        val dudosas = mutableListOf<String>()
+        val control = lector.Control()
+        val buenas = r.confianza.filterKeys { p ->
+            val a = try { app(p, control) } catch (e: Exception) { null }
+            if (a != null && a.informe.nivel == Nivel.PELIGRO) { dudosas += a.ficha.nombre; false } else true
+        }
+        historial.importar(r.historial)
+        confianza.edit().apply { buenas.forEach { (k, v) -> putString(k, v) } }.apply()
+        memoria.edit().apply { r.memoria.forEach { (k, v) -> putString(k, v) } }.apply()
+        return dudosas
+    }
+
+    fun nombreDe(paquete: String) = try { lector.Control().ficha(paquete)?.nombre } catch (e: RuntimeException) { null } ?: paquete
 
     companion object {
         @Volatile private var unico: Analizador? = null

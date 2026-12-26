@@ -1,5 +1,5 @@
 """Recorrido en un Android virtual con el mismo APK que se publica."""
-import re, subprocess, sys, time
+import os, re, subprocess, sys, time, zipfile
 P = "com.hossa.centinela"
 fallos = []
 def adb(*a, bin=False, t=180):
@@ -35,12 +35,18 @@ def avisos(): return sh("dumpsys notification --noredact")
 def servicio(): return "ServiceRecord" in sh(f"dumpsys activity services {P}/.Vigilante")
 def abre(): sh(f"am start -n {P}/.MainActivity"); time.sleep(4)
 
-print(adb("install", "-r", "centinela.apk"))
+if os.path.exists("anterior.apk"):
+    print("anterior:", adb("install", "-r", "anterior.apk")); abre(); sh(f"am force-stop {P}")
+    x = adb("install", "-r", "centinela.apk"); print("BIEN" if "Success" in x else "FALLO", "se instala encima de la publicada", x)
+    if "Success" not in x: fallos.append("no se instala encima de la publicada")
+else: print(adb("install", "-r", "centinela.apk"))
 sh(f"appops set {P} MANAGE_EXTERNAL_STORAGE deny")
 sh("mkdir -p /sdcard/Download /sdcard/Documents")
 abre(); time.sleep(4); foto("01-primeros-pasos")
 tocar('text="Analizar solo apps por ahora"')
 espera("análisis solo de apps avisa que faltan archivos", lambda: "Solo revisé tus apps" in pantalla(), 120); foto("02-incompleto")
+sh(f"am force-stop {P}"); abre()
+espera("tras cerrar la app sigue diciendo incompleto", lambda: "Incompleto" in pantalla(), 15)
 sh(f"appops set {P} MANAGE_EXTERNAL_STORAGE allow"); sh(f"pm grant {P} android.permission.POST_NOTIFICATIONS")
 sh(f"am force-stop {P}"); abre()
 tocar(r'checkable="true"'); espera("servicio activo", lambda: servicio() and "Vigilancia activa" in avisos(), 40)
@@ -54,28 +60,36 @@ open("recibo.jpg", "wb").write(b)
 adb("push", "recibo.jpg", "/sdcard/Documents/recibo.jpg")
 espera("APK disfrazado y alterado", lambda: "Riesgo alto: recibo.jpg" in avisos(), 60)
 
+with zipfile.ZipFile("juego.xapk", "w") as z: z.writestr("manifest.json", "{}"); z.write("falsa.apk", "com.juego.apk")
+adb("push", "juego.xapk", "/sdcard/Download/juego.xapk")
+espera("instalador dentro de un xapk", lambda: "Riesgo alto: juego.xapk" in avisos(), 60)
+
 # Avalancha: 600 archivos y, en medio, una app espía recién instalada.
 subprocess.Popen(["adb", "shell", "for i in $(seq 1 600); do echo $i > /sdcard/Download/n$i.txt; done"])
 time.sleep(1); print(adb("install", "-r", "falsa.apk"))
 espera("app espía en plena avalancha", lambda: "Riesgo alto: Centinela" in avisos(), 25)
 sh("cmd statusbar expand-notifications"); time.sleep(3); foto("05-avisos"); sh("cmd statusbar collapse"); time.sleep(1)
 
-abre(); arriba(); tocar('text="Analizar de nuevo"'); time.sleep(1); foto("06-analizando")
+abre(); arriba(); espera("el inicio muestra las alertas nuevas", lambda: "alertas nuevas" in pantalla(), 15); foto("055-alertas-nuevas")
+tocar(r'text="Analizar (de nuevo|con archivos)"'); time.sleep(1); foto("06-analizando")
 espera("análisis completo", lambda: "Para revisar (" in pantalla(), 180); arriba(); foto("07-resultado")
 sh("input swipe 500 1900 500 700 400"); time.sleep(2); foto("08-resultado-abajo")
 arriba(); tocar('text="Analizar de nuevo"'); tocar('text="Cancelar"', bajar=False)
 espera("cancelar conserva lo anterior", lambda: "Analizar de nuevo" in pantalla(), 30)
 
-sh(f"am start -n {P}/.MainActivity -d 'centinela:com.fone#paquete'"); time.sleep(4); foto("09-detalle-espia")
+# Otra app no puede abrir fichas dentro de Centinela.
+sh(f"am start -n {P}/.MainActivity -d 'centinela:com.fone#paquete'"); time.sleep(4)
+if "Detalle de la app" in pantalla(): fallos.append("una app ajena abrió una ficha")
+arriba(); tocar(r'text="Historial[^"]*"'); time.sleep(2); foto("11-historial")
+if "recibo.jpg" not in pantalla(): fallos.append("el historial no tiene la alerta")
+tocar('text="Riesgo alto: Centinela"'); time.sleep(4); foto("09-detalle-espia")
 if "Antes de quitarla" not in pantalla(): fallos.append("el detalle de la app espía no abrió")
-# Abrir algo limpio desde un aviso viejo y volver no debe cerrar la app.
-sh(f"am start -n {P}/.MainActivity -d 'centinela:/sdcard/Download/n1.txt#ruta'"); time.sleep(4)
-tocar('content-desc="Volver"', bajar=False); time.sleep(2)
+tocar('content-desc="Volver"', bajar=False); time.sleep(1); tocar('content-desc="Volver"', bajar=False); time.sleep(2)
 if P not in sh("dumpsys activity activities | grep -i topResumed"): fallos.append("la app se cerró al volver")
 sh(f"am start -n {P}/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Ingresa\\ a\\ nequi.com.co.validacion.pro/ingreso'")
 espera("enlace sin https detectado", lambda: "No lo abras" in pantalla(), 30); foto("10-enlace"); tocar('content-desc="Volver"', bajar=False)
-arriba(); tocar(r'text="Historial[^"]*"'); espera("historial", lambda: "recibo.jpg" in pantalla(), 20); foto("11-historial"); tocar('content-desc="Volver"', bajar=False)
 arriba(); tocar('text="Ajustes y respaldo"'); time.sleep(2); foto("12-ajustes")
+tocar('text="Copiar diagnóstico"'); time.sleep(1); foto("125-diagnostico")
 tocar('text="Actualizar ahora"'); espera("lista descargada", lambda: "Actualizada:" in pantalla(), 40); foto("13-ajustes-abajo")
 tocar('content-desc="Volver"', bajar=False)
 sh("cmd uimode night yes"); time.sleep(3); arriba(); foto("14-oscuro")
@@ -84,6 +98,7 @@ sh("settings put system font_scale 2.0"); time.sleep(4); arriba(); foto("15-letr
 sh("logcat -d > /data/local/tmp/antes.txt")
 fatal = [l for l in adb("logcat", "-d").splitlines() if "FATAL EXCEPTION" in l or f"ANR in {P}" in l]
 fallos += fatal
+sh(f"am crash {P}"); time.sleep(3); espera("revive tras un cierre", servicio, 90); adb("logcat", "-c")
 print(adb("install", "-r", "centinela.apk")); espera("revive al actualizar", servicio, 60)
 adb("reboot"); time.sleep(15); adb("wait-for-device", t=300)
 espera("arranque", lambda: sh("getprop sys.boot_completed").strip() == "1", 300)

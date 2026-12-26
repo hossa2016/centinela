@@ -37,11 +37,16 @@ data class Estado(
     val fecha: Long = 0,
     val resumenAlto: Int = 0,
     val resumenRevisar: Int = 0,
+    /** Si el último análisis incluyó los archivos. Se guarda: un resultado a medias no debe parecer completo. */
+    val fechaConArchivos: Boolean = false,
+    /** Alertas de la vigilancia posteriores al último análisis. */
+    val nuevas: Int = 0,
     val permisoArchivos: Boolean = false,
     val permisoAvisos: Boolean = true,
     val bateriaLibre: Boolean = false,
     val vigilancia: Boolean = false,
     val vigilando: Boolean = false,
+    val arrancando: Boolean = false,
     val huecoDesde: Long = 0,
     val huecoHasta: Long = 0,
     val probando: Boolean = false,
@@ -73,13 +78,17 @@ data class Estado(
     val enlacesRevisados: Boolean = false,
     /** Resultado de las consultas de cada enlace. */
     val notas: Map<String, String> = emptyMap(),
+    /** Respaldo leído, a la espera de que el usuario confirme en qué apps va a confiar. */
+    val respaldo: Analizador.Respaldo? = null,
+    val respaldoApps: List<String> = emptyList(),
 ) {
     private val niveles get() = (apps + fabrica).map { it.nivel } + archivos.map { it.informe.nivel }
     val peligros get() = niveles.count { it == Nivel.PELIGRO }
     val porRevisar get() = niveles.count { it == Nivel.REVISAR }
-    val total get() = niveles.size
-    fun app(paquete: String?) = (apps + fabrica).find { it.ficha.paquete == paquete } ?: sueltaApp?.takeIf { it.ficha.paquete == paquete }
-    fun archivo(ruta: String?) = archivos.find { it.archivo.path == ruta } ?: sueltoArchivo?.takeIf { it.archivo.path == ruta }
+    val total get() = apps.size + totalFabrica + if (archivosIncluidos) archivosRevisados else 0
+    // Lo recién revisado manda sobre el último análisis, que puede ser de antes de que la app cambiara.
+    fun app(paquete: String?) = sueltaApp?.takeIf { it.ficha.paquete == paquete } ?: (apps + fabrica).find { it.ficha.paquete == paquete }
+    fun archivo(ruta: String?) = sueltoArchivo?.takeIf { it.archivo.path == ruta } ?: archivos.find { it.archivo.path == ruta }
 }
 
 class Modelo(app: Application) : AndroidViewModel(app) {
@@ -106,6 +115,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
             huecoDesde = v.getLong("huecoDesde", 0), huecoHasta = v.getLong("huecoHasta", 0),
             conClave = analizador.nube.clave.isNotEmpty(), fechaLista = analizador.lista.fecha,
             fecha = resumen.getLong("fecha", 0), resumenAlto = resumen.getInt("alto", 0), resumenRevisar = resumen.getInt("revisar", 0),
+            fechaConArchivos = resumen.getBoolean("archivos", false),
         )
     }
 
@@ -116,8 +126,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         if (Vigilante.activada(ctx) && (!Vigilante.activo.value || (_estado.value.permisoArchivos && !antes))) Vigilante.arrancar(ctx)
         if (analizador.lista.toca()) actualizarLista(false)
         viewModelScope.launch {
-            val historial = withContext(Dispatchers.IO) { analizador.historial.leer() }
-            _estado.update { it.copy(historial = historial) }
+            leerHistorial()
             if (_estado.value.analizando) return@launch
             val paquetes = _estado.value.apps.map { it.ficha.paquete }
             val rutas = _estado.value.archivos.map { it.archivo }
@@ -133,6 +142,54 @@ class Modelo(app: Application) : AndroidViewModel(app) {
     fun vigilar(si: Boolean) {
         Vigilante.activar(ctx, si)
         _estado.update { situacion(it).copy(prueba = null) }
+        if (si) esperarArranque()
+    }
+
+    /** Vuelve a encenderla sin olvidar lo que llegó mientras estaba caída. */
+    fun reanudar() {
+        Vigilante.arrancar(ctx)
+        esperarArranque()
+    }
+
+    private fun esperarArranque() {
+        _estado.update { it.copy(arrancando = true) }
+        viewModelScope.launch {
+            delay(4000)
+            _estado.update { situacion(it).copy(arrancando = false) }
+        }
+    }
+
+    private suspend fun leerHistorial() {
+        val historial = withContext(Dispatchers.IO) { analizador.historial.leer() }
+        _estado.update { e ->
+            // Solo cuentan las que siguen en el teléfono.
+            e.copy(historial = historial, nuevas = historial.filter { it.cuando > e.fecha && e.fecha > 0 && it.tipo != "prueba" }
+                .distinctBy { it.valor }.count { if (it.tipo == "ruta") File(it.valor).exists() else lector.instalada(it.valor) })
+        }
+    }
+
+    /** Texto para mandar cuando algo falla. Lleva datos del teléfono y de la vigilancia, no apps ni archivos. */
+    fun diagnostico(): String {
+        val e = situacion(_estado.value)
+        val v = Vigilante.ajustes(ctx)
+        fun f(t: Long) = if (t == 0L) "nunca" else java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(t)
+        val version = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (x: Exception) { "?" }
+        val salidas = try {
+            ctx.getSystemService(android.app.ActivityManager::class.java).getHistoricalProcessExitReasons(ctx.packageName, 0, 8)
+                .joinToString("\n") { "  ${f(it.timestamp)} motivo ${it.reason} ${it.description.orEmpty().take(80)}" }
+        } catch (x: RuntimeException) {
+            "  no disponible"
+        }
+        return """
+            Centinela $version
+            Teléfono: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}, ${android.os.Build.VERSION.INCREMENTAL}
+            Vigilancia: encendida=${e.vigilancia} corriendo=${e.vigilando} desde=${f(v.getLong("inicio", 0))}
+            Última caída: ${f(e.huecoDesde)} a ${f(e.huecoHasta)}
+            Permisos: archivos=${e.permisoArchivos} avisos=${e.permisoAvisos} batería libre=${e.bateriaLibre}
+            Último análisis: ${f(e.fecha)} con archivos=${e.fechaConArchivos} apps=${e.apps.size} revisados=${e.archivosRevisados} sin leer=${e.sinLeer}+${e.appsSinLeer}
+            Lista espía: ${f(e.fechaLista)}, consulta en línea=${e.conClave} ${e.problemaNube.orEmpty()}
+            Últimos cierres:
+        """.trimIndent() + "\n" + salidas
     }
 
     fun olvidarHueco() {
@@ -148,7 +205,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
             val resultado = withContext(Dispatchers.IO) {
                 @Suppress("DEPRECATION")
                 val carpeta = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                val f = File(carpeta, "centinela-prueba-${System.currentTimeMillis() % 100_000}.txt")
+                val f = File(carpeta, "${Vigilante.PRUEBA}${System.currentTimeMillis() % 100_000}.txt")
                 try {
                     f.writeText(ReglasArchivo.EICAR)
                     val inicio = System.currentTimeMillis()
@@ -158,16 +215,17 @@ class Modelo(app: Application) : AndroidViewModel(app) {
                         aviso = analizador.historial.leer().any { it.valor == f.path }
                     }
                     val s = (System.currentTimeMillis() - inicio + 999) / 1000
-                    if (aviso) "Funciona: detectó el archivo de prueba en $s\u00A0s. Debió llegarte una notificación."
-                    else "No reaccionó en 45 segundos. Apaga y enciende la vigilancia, y revisa el inicio automático y la batería."
+                    if (aviso && !_estado.value.permisoAvisos) "Detecta, pero no puede avisarte: faltan las notificaciones."
+                    else if (aviso) "Funciona: detectó el archivo de prueba en $s\u00A0s. Debió llegarte una notificación."
+                    else "No reaccionó en 45 segundos. Reinicia el teléfono, repite la prueba y, si sigue igual, copia el diagnóstico en Ajustes."
                 } catch (e: IOException) {
                     "No pude crear el archivo de prueba en Descargas."
                 } finally {
                     f.delete()
                 }
             }
-            val historial = withContext(Dispatchers.IO) { analizador.historial.leer() }
-            _estado.update { it.copy(probando = false, prueba = resultado, historial = historial) }
+            _estado.update { it.copy(probando = false, prueba = resultado) }
+            leerHistorial()
         }
     }
 
@@ -192,12 +250,15 @@ class Modelo(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 Log.w("Centinela", "Falló el análisis", e)
-                _estado.update { it.copy(analizando = false, aviso = "El análisis se interrumpió. Sigues viendo el anterior") }
+                _estado.update { it.copy(analizando = false, aviso = if (it.fecha > 0) "El análisis se interrumpió. Sigues viendo el anterior" else "El análisis se interrumpió. Inténtalo de nuevo") }
             }
         }
     }
 
-    fun cancelar() { trabajo?.cancel() }
+    fun cancelar() {
+        _estado.update { it.copy(paso = "Cancelando…") }
+        trabajo?.cancel()
+    }
 
     private suspend fun trabajar(conArchivos: Boolean) {
         val contexto = currentCoroutineContext()
@@ -212,6 +273,9 @@ class Modelo(app: Application) : AndroidViewModel(app) {
                 analizador.app(p, control)
             } catch (e: Exception) {
                 Log.w("Centinela", "No se pudo revisar $p", e)
+                appsSinLeer++
+                null
+            } catch (e: OutOfMemoryError) {
                 appsSinLeer++
                 null
             }
@@ -251,8 +315,10 @@ class Modelo(app: Application) : AndroidViewModel(app) {
             )
         }
         val e = _estado.value
-        resumen.edit().putLong("fecha", System.currentTimeMillis()).putInt("alto", e.peligros).putInt("revisar", e.porRevisar).apply()
-        _estado.update { situacion(it) }
+        resumen.edit().putLong("fecha", System.currentTimeMillis()).putInt("alto", e.peligros).putInt("revisar", e.porRevisar)
+            .putBoolean("archivos", conArchivos).apply()
+        _estado.update { situacion(it).copy(sueltaApp = null, sueltoArchivo = null) }
+        leerHistorial()
     }
 
     private fun ordenar(l: List<AppRevisada>) = l.sortedWith(
@@ -268,6 +334,8 @@ class Modelo(app: Application) : AndroidViewModel(app) {
                     paquete?.let { analizador.app(it) } to ruta?.let { File(it) }?.takeIf { it.isFile }?.let { analizador.archivo(it) }
                 } catch (e: Exception) {
                     Log.w("Centinela", "No se pudo abrir", e); null to null
+                } catch (e: OutOfMemoryError) {
+                    null to null
                 }
             }
             _estado.update { e ->
@@ -287,7 +355,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
     fun vaciarHistorial() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { analizador.historial.vaciar() }
-            _estado.update { it.copy(historial = emptyList()) }
+            _estado.update { it.copy(historial = emptyList(), nuevas = 0) }
         }
     }
 
@@ -312,18 +380,61 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         salida.use { it.write(analizador.exportar().toByteArray()) }
     }
 
-    fun importar(origen: Uri) = respaldo("Respaldo recuperado") {
-        val entrada = ctx.contentResolver.openInputStream(origen) ?: throw IOException("sin acceso")
-        analizador.importar(entrada.use { it.bufferedReader().readText() })
+    /** Lee el respaldo y enseña en qué apps se va a confiar; no cambia nada hasta confirmar. */
+    fun importar(origen: Uri) {
+        viewModelScope.launch {
+            val (r, aviso) = withContext(Dispatchers.IO) {
+                try {
+                    val b = ctx.contentResolver.openInputStream(origen)?.use { e ->
+                        val salida = java.io.ByteArrayOutputStream()
+                        val t = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = e.read(t)
+                            if (n < 0) break
+                            salida.write(t, 0, n)
+                            if (salida.size() > 5_000_000) throw IOException("demasiado grande")
+                        }
+                        salida.toString("UTF-8")
+                    } ?: throw IOException("sin acceso")
+                    analizador.leerRespaldo(b) to null
+                } catch (e: IOException) {
+                    null to "No pude leer ese archivo"
+                } catch (e: SecurityException) {
+                    null to "No pude leer ese archivo"
+                } catch (e: JSONException) {
+                    null to "Ese archivo no es un respaldo de Centinela"
+                }
+            }
+            val nombres = withContext(Dispatchers.IO) { r?.confianza?.keys.orEmpty().map(analizador::nombreDe).sorted() }
+            _estado.update { it.copy(respaldo = r, respaldoApps = nombres, aviso = aviso) }
+        }
+    }
+
+    fun rechazarRespaldo() = _estado.update { it.copy(respaldo = null, respaldoApps = emptyList()) }
+
+    fun aceptarRespaldo() {
+        val r = _estado.value.respaldo ?: return
+        rechazarRespaldo()
+        viewModelScope.launch {
+            val aviso = withContext(Dispatchers.IO) {
+                try {
+                    val dudosas = analizador.aplicarRespaldo(r)
+                    if (dudosas.isEmpty()) "Respaldo recuperado" else "Recuperado, menos la confianza en: ${dudosas.joinToString(", ")}. Hoy salen con riesgo alto"
+                } catch (e: IOException) {
+                    "No pude guardar el respaldo. Revisa si queda espacio"
+                }
+            }
+            _estado.update { it.copy(aviso = aviso) }
+            leerHistorial()
+        }
     }
 
     private fun respaldo(bien: String, hacer: () -> Unit) {
         viewModelScope.launch {
             val aviso = withContext(Dispatchers.IO) {
-                try { hacer(); bien } catch (e: IOException) { "No pude usar ese archivo" } catch (e: JSONException) { "Ese archivo no es un respaldo de Centinela" }
+                try { hacer(); bien } catch (e: IOException) { "No pude guardar ese archivo" } catch (e: SecurityException) { "No pude guardar ese archivo" }
             }
-            val historial = withContext(Dispatchers.IO) { analizador.historial.leer() }
-            _estado.update { it.copy(aviso = aviso, historial = historial) }
+            _estado.update { it.copy(aviso = aviso) }
         }
     }
 

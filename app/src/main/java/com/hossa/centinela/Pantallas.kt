@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -82,6 +83,8 @@ fun Pantallas(modelo: Modelo) {
     var paquete by rememberSaveable { mutableStateOf<String?>(null) }
     var ruta by rememberSaveable { mutableStateOf<String?>(null) }
     var pantalla by rememberSaveable { mutableStateOf<String?>(null) }
+    var tranquilas by rememberSaveable { mutableStateOf(false) }
+    var filtro by rememberSaveable { mutableStateOf("") }
     val lista = rememberLazyListState()
 
     LaunchedEffect(e.aviso) {
@@ -117,9 +120,10 @@ fun Pantallas(modelo: Modelo) {
                 ) {
                     item { Cabecera(e, modelo) }
                     if (!e.listo && !e.analizando && e.fecha == 0L) item { PrimerosPasos(e, modelo) }
-                    if (e.listo && !e.archivosIncluidos) item { FaltanArchivos(e, modelo) }
+                    if (e.nuevas > 0 && !e.analizando) item { AlertasNuevas(e) { pantalla = "historial" } }
                     if (e.listo) porRevisar(e, { paquete = it }, { ruta = it })
-                    if (e.fecha != 0L || e.listo) item { Vigilancia(e, modelo) }
+                    if (e.fecha != 0L && !e.analizando) item { Proteccion(e, modelo) { pantalla = "ajustes" } }
+                    if (e.fecha != 0L) item { Vigilancia(e, modelo) }
                     item {
                         val juntos = LocalDensity.current.fontScale <= 1.3f
                         val historial = if (e.historial.isEmpty()) "Historial" else "Historial (${e.historial.size})"
@@ -132,7 +136,7 @@ fun Pantallas(modelo: Modelo) {
                         }
                     }
                     item { Secundario("Ajustes y respaldo", Modifier.fillMaxWidth()) { pantalla = "ajustes" } }
-                    if (e.listo) resultados(e) { paquete = it }
+                    if (e.listo) resultados(e, tranquilas, { tranquilas = it }, filtro, { filtro = it }) { paquete = it }
                 }
             }
         }
@@ -147,14 +151,16 @@ private fun androidx.compose.foundation.lazy.LazyListScope.porRevisar(e: Estado,
     if (revisar.isEmpty()) return
     item { Titulo("Para revisar (${revisar.size})", "Lo más grave va primero. Toca cada uno para ver el motivo.") }
     items(revisar, key = { (x, _) -> if (x is AppRevisada) "a:" + x.ficha.paquete else "f:" + (x as ArchivoRevisado).archivo.path }) { (x, _) ->
-        if (x is AppRevisada) Fila(x.ficha.nombre, x.informe.hallazgos.first().titulo, x.nivel) { verApp(x.ficha.paquete) }
+        if (x is AppRevisada) Fila(x.ficha.nombre, x.informe.hallazgos.first().titulo, x.nivel, x.informe.etiqueta) { verApp(x.ficha.paquete) }
         else if (x is ArchivoRevisado) Fila(
-            Textos.visible(x.archivo.name, 80), x.informe.hallazgos.firstOrNull()?.titulo.orEmpty(), x.informe.nivel,
+            Textos.visible(x.archivo.name, 80), x.informe.hallazgos.firstOrNull()?.titulo.orEmpty(), x.informe.nivel, x.informe.etiqueta,
         ) { verArchivo(x.archivo.path) }
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.resultados(e: Estado, verApp: (String) -> Unit) {
+private fun androidx.compose.foundation.lazy.LazyListScope.resultados(
+    e: Estado, abiertas: Boolean, abrir: (Boolean) -> Unit, filtro: String, filtrar: (String) -> Unit, verApp: (String) -> Unit,
+) {
     val todas = e.apps + e.fabrica
     val cambiadas = todas.filter { it.cambios.isNotEmpty() && it.nivel == Nivel.BAJO }
     if (cambiadas.isNotEmpty()) {
@@ -163,12 +169,28 @@ private fun androidx.compose.foundation.lazy.LazyListScope.resultados(e: Estado,
     }
     val control = todas.filter { it.ficha.controlaTelefono && it.nivel == Nivel.BAJO && it.cambios.isEmpty() }
     if (control.isNotEmpty()) item {
-        Plegable("Con control del teléfono (${control.size})", "Riesgo bajo, pero conviene que las reconozcas") {
+        Plegable("Con control del teléfono (${control.size})", "Riesgo bajo, pero conviene que las reconozcas", "las que tienen control") {
             control.forEach { Fila(it.ficha.nombre, permisosDeControl(it), it.nivel, etiqueta(it)) { verApp(it.ficha.paquete) } }
         }
     }
     val resto = e.apps.filter { it.nivel == Nivel.BAJO && it.cambios.isEmpty() && !it.ficha.controlaTelefono }
-    if (resto.isNotEmpty()) item { AppsTranquilas(resto, verApp) }
+    if (resto.isNotEmpty()) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Titulo(plural(resto.size, "app con riesgo bajo", "apps con riesgo bajo"), "No vi señales importantes en ellas")
+                Secundario(if (abiertas) "Ocultar estas apps" else "Ver ${plural(resto.size, "app", "apps")}", Modifier.fillMaxWidth()) { abrir(!abiertas) }
+                if (abiertas && resto.size > 8) OutlinedTextField(filtro, filtrar, Modifier.fillMaxWidth(), label = { Text("Buscar app") }, singleLine = true)
+            }
+        }
+        if (abiertas) {
+            val busca = Textos.plano(filtro)
+            val hallan = resto.filter { busca in Textos.plano(it.ficha.nombre) }
+            if (hallan.isEmpty()) item { Texto("Ninguna app se llama así.") }
+            items(hallan, key = { "t:" + it.ficha.paquete }) {
+                Fila(it.ficha.nombre, it.informe.hallazgos.firstOrNull()?.titulo ?: "Sin señales de riesgo", it.nivel, etiqueta(it)) { verApp(it.ficha.paquete) }
+            }
+        }
+    }
     item {
         Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Subtitulo("Qué revisé")
@@ -181,7 +203,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.resultados(e: Estado,
     }
 }
 
-private fun etiqueta(a: AppRevisada) = if (a.deConfianza) "De confianza" else a.nivel.texto
+private fun etiqueta(a: AppRevisada) = if (a.deConfianza) "De confianza" else a.informe.etiqueta
 
 private fun permisosDeControl(a: AppRevisada) = listOfNotNull(
     "accesibilidad".takeIf { a.ficha.accesibilidadActiva }, "administrador".takeIf { a.ficha.administrador },
@@ -189,23 +211,12 @@ private fun permisosDeControl(a: AppRevisada) = listOfNotNull(
 ).joinToString(", ").replaceFirstChar { it.uppercase() }
 
 @Composable
-private fun Plegable(titulo: String, detalle: String, contenido: @Composable () -> Unit) {
+private fun Plegable(titulo: String, detalle: String, cuales: String, contenido: @Composable () -> Unit) {
     var abierto by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Titulo(titulo, detalle)
-        Secundario(if (abierto) "Ocultar" else "Ver", Modifier.fillMaxWidth()) { abierto = !abierto }
+        Secundario((if (abierto) "Ocultar " else "Ver ") + cuales, Modifier.fillMaxWidth()) { abierto = !abierto }
         if (abierto) contenido()
-    }
-}
-
-@Composable
-private fun AppsTranquilas(apps: List<AppRevisada>, ver: (String) -> Unit) {
-    var filtro by rememberSaveable { mutableStateOf("") }
-    Plegable(if (apps.size == 1) "1 app con riesgo bajo" else "${apps.size} apps con riesgo bajo", "No vi señales importantes en ellas") {
-        if (apps.size > 8) OutlinedTextField(filtro, { filtro = it }, Modifier.fillMaxWidth(), label = { Text("Buscar app") }, singleLine = true)
-        apps.filter { Textos.plano(filtro) in Textos.plano(it.ficha.nombre) }.forEach {
-            Fila(it.ficha.nombre, it.informe.hallazgos.firstOrNull()?.titulo ?: "Sin señales de riesgo", it.nivel, etiqueta(it)) { ver(it.ficha.paquete) }
-        }
     }
 }
 
@@ -220,19 +231,23 @@ private fun Cabecera(e: Estado, modelo: Modelo) {
         val conDatos = e.listo || (e.fecha != 0L && !e.analizando)
         val alto = if (e.listo) e.peligros else e.resumenAlto
         val medio = if (e.listo) e.porRevisar else e.resumenRevisar
+        val incompleto = conDatos && !e.fechaConArchivos
         val (grande, chico) = when {
             e.analizando -> "${(e.avance * 100).toInt()} %" to "Analizando"
             !conDatos -> "" to "Sin analizar"
+            incompleto && alto + medio == 0 -> "" to "Incompleto"
             alto > 0 -> "$alto" to "con riesgo alto"
             medio > 0 -> "$medio" to "por revisar"
+            e.nuevas > 0 -> "${e.nuevas}" to if (e.nuevas == 1) "alerta nueva" else "alertas nuevas"
             else -> "0" to "alertas"
         }
         // Con letra muy grande el texto no cabe dentro del anillo y se pone debajo.
-        val dentro = LocalDensity.current.fontScale <= 1.3f
+        val letra = LocalDensity.current.fontScale
+        val dentro = letra <= 1.1f
         val leido = when {
             e.analizando -> "Analizando"
             !conDatos -> "Todavía no has analizado el teléfono"
-            else -> "Resultado: ${plural(alto, "elemento", "elementos")} con riesgo alto y $medio por revisar"
+            else -> "Resultado${if (incompleto) " incompleto, faltan los archivos" else ""}: ${plural(alto, "elemento", "elementos")} con riesgo alto y $medio por revisar"
         }
         Column(
             Modifier.padding(vertical = 20.dp).clearAndSetSemantics {
@@ -242,7 +257,7 @@ private fun Cabecera(e: Estado, modelo: Modelo) {
             },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.size(if (e.listo && !e.analizando) 168.dp else 204.dp), contentAlignment = Alignment.Center) {
+            if (letra < 1.5f) Box(Modifier.size(if (e.listo && !e.analizando) 168.dp else 204.dp), contentAlignment = Alignment.Center) {
                 Anillo(e, alto, medio)
                 if (dentro) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     if (grande.isNotEmpty()) Text(grande, fontSize = 44.sp, fontWeight = FontWeight.Bold)
@@ -255,15 +270,16 @@ private fun Cabecera(e: Estado, modelo: Modelo) {
             }
         }
         if (e.listo && !e.analizando) Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Etiqueta(Nivel.PELIGRO, "$alto con riesgo alto")
-            Etiqueta(Nivel.REVISAR, "$medio por revisar")
-            Etiqueta(Nivel.BAJO, "${e.total - alto - medio} con riesgo bajo")
+            Etiqueta(Nivel.PELIGRO, "$alto con riesgo alto", apagada = alto == 0)
+            Etiqueta(Nivel.REVISAR, "$medio por revisar", apagada = medio == 0)
+            Etiqueta(Nivel.BAJO, "${(e.total - alto - medio).coerceAtLeast(0)} con riesgo bajo")
         }
         Text(
             when {
                 e.analizando -> e.paso
                 !conDatos -> "Revisa tus apps y los archivos que te llegan. Tus archivos no salen del teléfono."
                 !e.listo -> "Último análisis: ${hora(ctx, e.fecha)}. Analiza de nuevo para ver los detalles."
+                incompleto && alto + medio == 0 -> "Solo revisé tus apps. Faltan los archivos, así que este resultado está a medias."
                 alto > 0 -> "Empieza por las de riesgo alto y lee el motivo antes de borrar."
                 medio > 0 -> "No vi nada de riesgo alto. Mira si reconoces lo que está marcado «Conviene revisar»."
                 else -> "Nada llega a riesgo medio o alto en lo que revisé. Eso no garantiza que todo sea seguro: mantén activo Play Protect."
@@ -271,8 +287,12 @@ private fun Cabecera(e: Estado, modelo: Modelo) {
             Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
         )
         if (e.analizando) Secundario("Cancelar", Modifier.fillMaxWidth().padding(top = 16.dp)) { modelo.cancelar() }
-        else if (e.fecha != 0L || e.listo)
-            Principal(if (conDatos) "Analizar de nuevo" else "Analizar ahora", Modifier.padding(top = 16.dp)) { modelo.analizar() }
+        else if (e.fecha != 0L) {
+            val texto = if (incompleto && e.permisoArchivos) "Analizar con archivos" else "Analizar de nuevo"
+            // Si hay algo grave o falta un permiso, lo que debe resaltar es eso y no este botón.
+            if ((e.listo && alto > 0) || !e.permisoArchivos) Secundario(texto, Modifier.fillMaxWidth().padding(top = 16.dp)) { modelo.analizar() }
+            else Principal(texto, Modifier.padding(top = 16.dp)) { modelo.analizar() }
+        }
         if (e.listo && !e.analizando) Texto("Último análisis: ${hora(ctx, e.fecha)}", Modifier.padding(top = 8.dp))
     }
 }
@@ -289,9 +309,9 @@ private fun Anillo(e: Estado, alto: Int, medio: Int) {
         val tam = Size(size.width - g, size.height - g)
         drawArc(fondo, 0f, 360f, false, origen, tam, style = Stroke(g))
         if (e.analizando) drawArc(marca, -90f, 360f * e.avance, false, origen, tam, style = Stroke(g))
-        else if (e.listo) {
+        else if (e.listo && e.fechaConArchivos && e.total > 0) {
             val total = e.total
-            val partes = colores.zip(listOf(alto, medio, total - alto - medio)).filter { it.second > 0 }
+            val partes = colores.zip(listOf(alto, medio, (total - alto - medio).coerceAtLeast(0))).filter { it.second > 0 }
             val corte = if (partes.size > 1) 4f else 0f
             // Cada tramo mide al menos 12 grados para que un solo peligro no quede invisible.
             val libre = 360f - 12f * partes.size
@@ -325,14 +345,45 @@ private fun PrimerosPasos(e: Estado, modelo: Modelo) = Tarjeta {
 }
 
 @Composable
-private fun FaltanArchivos(e: Estado, modelo: Modelo) = Tarjeta {
+private fun AlertasNuevas(e: Estado, ver: () -> Unit) = Tarjeta {
+    Etiqueta(Nivel.REVISAR, plural(e.nuevas, "alerta nueva", "alertas nuevas"))
+    Texto("La vigilancia avisó después del último análisis.", Modifier.padding(top = 4.dp))
+    Principal("Ver alertas", Modifier.padding(top = 10.dp)) { ver() }
+}
+
+/** Solo muestra lo que falta. Cuando todo está en orden, desaparece. */
+@Composable
+private fun Proteccion(e: Estado, modelo: Modelo, ajustes: () -> Unit) {
     val ctx = LocalContext.current
-    Etiqueta(Nivel.REVISAR, "Solo revisé tus apps")
-    Texto("Faltan los archivos, así que este resultado está incompleto.", Modifier.padding(top = 4.dp))
-    Principal(if (e.permisoArchivos) "Analizar con archivos" else "Dar permiso de archivos", Modifier.padding(top = 10.dp), !e.analizando) {
-        if (e.permisoArchivos) modelo.analizar() else permisoArchivos(ctx)
+    val faltan = listOf(!e.permisoArchivos, !e.vigilancia, e.vigilancia && !e.permisoAvisos, e.vigilancia && !e.bateriaLibre).count { it }
+    if (faltan == 0) return
+    Tarjeta {
+        Subtitulo("Tu protección")
+        Texto(if (faltan == 1) "Falta un paso para completarla." else "Faltan $faltan pasos para completarla.")
+        // Un solo botón principal: el del paso que más importa ahora.
+        when {
+            !e.permisoArchivos -> Paso("Permiso de archivos", "Sin él no puedo revisar Descargas, WhatsApp ni las demás carpetas.", "Dar permiso de archivos") { permisoArchivos(ctx) }
+            !e.vigilancia -> Paso("Vigilancia automática", "Revisa las apps nuevas y los archivos que lleguen, y te avisa. Enciéndela aquí abajo.", null) {}
+            !e.permisoAvisos -> Paso("Notificaciones", "La vigilancia está activa, pero no puede avisarte.", "Permitir notificaciones") {
+                abrir(ctx, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+            }
+            else -> Paso(
+                "Que el teléfono no la cierre",
+                if (esXiaomi()) "Xiaomi cierra las apps que trabajan en segundo plano. Son tres ajustes rápidos." else "Quita la restricción de batería para que siga activa.",
+                "Terminar de protegerla", ajustes,
+            )
+        }
     }
 }
+
+@Composable
+private fun Paso(titulo: String, detalle: String, boton: String?, hacer: () -> Unit) {
+    Text(titulo, Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+    Texto(detalle)
+    if (boton != null) Principal(boton, Modifier.padding(top = 10.dp)) { hacer() }
+}
+
+private fun esXiaomi() = Build.MANUFACTURER.equals("xiaomi", ignoreCase = true)
 
 @Composable
 private fun Vigilancia(e: Estado, modelo: Modelo) = Tarjeta {
@@ -343,9 +394,11 @@ private fun Vigilancia(e: Estado, modelo: Modelo) = Tarjeta {
     }
     val estado = when {
         !e.vigilancia -> "Apagada. Al activarla reviso las apps nuevas y los archivos que lleguen, y te aviso."
+        !e.vigilando && e.arrancando -> "Iniciando…"
         !e.vigilando -> "Se detuvo. El teléfono la cerró."
         !e.permisoAvisos -> "Activa, pero no puedo avisarte: faltan las notificaciones."
         !e.permisoArchivos -> "Activa solo para apps. Falta el permiso de archivos."
+        !e.bateriaLibre -> "Activa, pero el teléfono puede cerrarla."
         else -> "Activa para apps y archivos nuevos."
     }
     Row(
@@ -359,13 +412,10 @@ private fun Vigilancia(e: Estado, modelo: Modelo) = Tarjeta {
         Switch(e.vigilancia, null)
     }
     if (e.vigilancia) {
-        if (!e.vigilando) Principal("Reanudar", Modifier.padding(top = 10.dp)) { modelo.vigilar(true) }
-        else if (!e.permisoAvisos) Principal("Permitir notificaciones", Modifier.padding(top = 10.dp)) {
-            abrir(ctx, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
-        } else if (!e.permisoArchivos) Secundario("Dar permiso de archivos", Modifier.fillMaxWidth().padding(top = 10.dp)) { permisoArchivos(ctx) }
+        if (!e.vigilando && !e.arrancando) Principal("Reanudar", Modifier.padding(top = 10.dp)) { modelo.reanudar() }
         if (e.huecoDesde > 0) {
             Etiqueta(Nivel.REVISAR, "Estuvo detenida")
-            Texto("Entre ${hora(ctx, e.huecoDesde)} y ${hora(ctx, e.huecoHasta)}. Al volver revisé lo que llegó en ese rato. Si se repite, mira los pasos de Ajustes.")
+            Texto("Entre ${hora(ctx, e.huecoDesde)} y ${hora(ctx, e.huecoHasta)}. Al volver reviso lo que llegó en ese rato. Si se repite, haz los pasos de Ajustes o copia el diagnóstico.")
             Enlace("Entendido") { modelo.olvidarHueco() }
         }
         if (e.vigilando && e.permisoArchivos) {
@@ -388,19 +438,21 @@ private fun DetalleApp(a: AppRevisada, volver: () -> Unit, aceptar: () -> Unit, 
         Subtitulo("Qué hacer")
         Texto(
             when {
-                f.espia != null -> "Si la instalaste tú, por ejemplo como control parental, puedes dejarla. Si no la reconoces, lee «Antes de quitarla»."
+                f.espia != null && f.malware == null -> "Esta app puede enviarle a otra persona lo que haces. Si no la pusiste tú, no la quites todavía: lee «Antes de quitarla». Si la pusiste tú y ya no la usas, desinstálala."
                 f.malware != null -> "Desinstálala ya. Si escribiste claves mientras estaba instalada, cámbialas desde otro teléfono."
-                a.deConfianza -> "Dijiste que confías en ella. Te avisaré si cambia."
+                a.deConfianza -> "Dijiste que confías en ella. Te avisaré si cambia mientras la vigilancia esté activa, o en el próximo análisis."
                 f.deFabrica -> "Venía con el teléfono. Si no usas esa función, quítale el permiso."
                 a.nivel == Nivel.PELIGRO -> "Si no la reconoces o no recuerdas haberla instalado, desinstálala. No escribas claves mientras tanto."
+                a.cambios.isNotEmpty() -> "Mira qué cambió. Si no lo esperabas, quítale permisos o desinstálala."
                 a.nivel == Nivel.REVISAR -> "Mira si la reconoces y si necesita esos permisos. Si dudas, quítaselos."
-                else -> "No tienes que hacer nada."
+                f.controlaTelefono -> "¿Usas esa función? Si no la necesitas, quítale el permiso."
+                else -> "No hace falta que hagas nada."
             },
         )
     }
     if (f.espia != null) Tarjeta {
         Subtitulo("Antes de quitarla")
-        Texto("Quien la instaló puede darse cuenta. Si temes por tu seguridad, pide ayuda primero desde otro teléfono.")
+        Texto("Quien la instaló puede darse cuenta. Si temes por tu seguridad, pide ayuda primero desde otro teléfono, a alguien de confianza o a la línea de emergencias.")
     }
     if (a.cambios.isNotEmpty()) Tarjeta {
         Subtitulo("Cambió desde la última vez")
@@ -408,8 +460,11 @@ private fun DetalleApp(a: AppRevisada, volver: () -> Unit, aceptar: () -> Unit, 
         Enlace("Entendido, es normal") { aceptar() }
     }
     Motivos(a.informe.hallazgos, "No encontré señales de riesgo en esta app.")
-    if (a.sinConsultar) Texto("No pude consultar la base en línea. Lo intentaré de nuevo.")
-    if (f.administrador && !f.deFabrica) Texto("Para desinstalarla, primero quítale el permiso de administrador en los ajustes de seguridad.")
+    if (a.sinConsultar) Texto("No pude consultar la base en línea. Analiza de nuevo cuando tengas internet.")
+    if (f.administrador && !f.deFabrica) Texto("Para desinstalarla, primero quítale el permiso de administrador.")
+    if (f.administrador) Secundario("Abrir administradores", Modifier.fillMaxWidth()) {
+        abrir(ctx, Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.DeviceAdminSettings")))
+    }
     if (!f.deFabrica) {
         if (f.espia != null) Secundario("Desinstalar", Modifier.fillMaxWidth()) { confirmar = true }
         else if (a.nivel == Nivel.BAJO) Secundario("Desinstalar", Modifier.fillMaxWidth()) { desinstalar() }
@@ -435,23 +490,26 @@ private fun DetalleApp(a: AppRevisada, volver: () -> Unit, aceptar: () -> Unit, 
 private fun DetalleArchivo(a: ArchivoRevisado, volver: () -> Unit, borrar: () -> Unit) = Hoja("Detalle del archivo", volver) {
     val ctx = LocalContext.current
     var confirmar by rememberSaveable { mutableStateOf(false) }
-    val prueba = a.informe.hallazgos.any { it.titulo.contains("EICAR") }
+    val prueba = a.informe.esPrueba
     Text(Textos.visible(a.archivo.name, 120), fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
-    if (prueba) Etiqueta(Nivel.BAJO, "Prueba superada") else Puntaje(a.informe.nivel, a.informe.nivel.texto, a.informe, false)
+    if (prueba) Etiqueta(Nivel.BAJO, "Prueba superada") else Puntaje(a.informe.nivel, a.informe.etiqueta, a.informe, false)
     Tarjeta {
         Subtitulo("Qué hacer")
         Texto(
             when {
                 prueba -> "Es inofensivo. Sirve para comprobar que Centinela detecta. Puedes borrarlo."
+                a.informe.sinRevisar -> "No sé si es peligroso, porque no pude mirar adentro. Ábrelo solo si lo esperabas y sabes quién lo mandó."
                 a.informe.nivel == Nivel.PELIGRO -> "No lo abras. Bórralo, aunque te lo haya mandado alguien conocido: pudo caer en el engaño."
                 a.informe.nivel == Nivel.REVISAR -> "Ábrelo solo si lo esperabas y sabes quién lo mandó. Si dudas, bórralo."
-                else -> "No tienes que hacer nada."
+                a.app != null -> "No vi señales claras, pero es un instalador. Instálalo solo si tú lo buscaste y sabes de dónde salió."
+                else -> "No hace falta que hagas nada."
             },
         )
     }
     Motivos(a.informe.hallazgos, "No encontré señales de riesgo en este archivo.")
-    if (a.sinConsultar) Texto("No pude consultar la base en línea. Lo intentaré de nuevo.")
-    Destructivo("Borrar archivo") { confirmar = true }
+    if (a.sinConsultar) Texto("No pude consultar la base en línea. Analiza de nuevo cuando tengas internet.")
+    if (a.informe.nivel == Nivel.BAJO) Secundario("Borrar archivo", Modifier.fillMaxWidth()) { confirmar = true }
+    else Destructivo("Borrar archivo") { confirmar = true }
     Texto(
         listOfNotNull(
             "Está en ${a.archivo.parent}",
@@ -487,12 +545,13 @@ private fun Motivos(hallazgos: List<Hallazgo>, vacio: String) = Tarjeta {
 @Composable
 private fun PantallaEnlaces(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoja("Revisar un enlace", volver) {
     val portapapeles = LocalClipboardManager.current
+    val ctx = LocalContext.current
     var texto by rememberSaveable { mutableStateOf(e.textoEnlace) }
     LaunchedEffect(e.textoEnlace) { if (e.textoEnlace.isNotEmpty()) texto = e.textoEnlace }
     Texto("Copia el mensaje completo, no solo el enlace: el texto también da pistas. O compártelo con Centinela desde WhatsApp, Mensajes o el navegador. No se abre.")
     Principal("Pegar y revisar") {
         val t = portapapeles.getText()?.text.orEmpty()
-        if (t.isNotBlank()) { texto = t; modelo.revisarEnlaces(t) }
+        if (t.isNotBlank()) { texto = t; modelo.revisarEnlaces(t) } else Toast.makeText(ctx, "No hay texto copiado. Copia el mensaje y vuelve", Toast.LENGTH_LONG).show()
     }
     OutlinedTextField(texto, { texto = it }, Modifier.fillMaxWidth(), label = { Text("Mensaje o enlace") }, minLines = 3, maxLines = 8)
     Secundario("Revisar", Modifier.fillMaxWidth(), texto.isNotBlank()) { modelo.revisarEnlaces(texto) }
@@ -539,12 +598,14 @@ private fun PantallaHistorial(e: Estado, modelo: Modelo, volver: () -> Unit) = C
         items(e.historial) { a ->
             Surface(
                 { modelo.abrir(a.valor.takeIf { a.tipo == "paquete" }, a.valor.takeIf { a.tipo == "ruta" }) }, Modifier.fillMaxWidth(),
+                enabled = a.tipo != "prueba",
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Texto(hora(ctx, a.cuando))
-                    Text(a.titulo, fontWeight = FontWeight.SemiBold)
+                    Text(a.titulo, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                     Texto(a.texto)
+                    if (a.tipo != "prueba") Text("Ver detalle", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -562,7 +623,8 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
     var confirmar by rememberSaveable { mutableStateOf(false) }
     val guardar = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(modelo::exportar) }
     val traer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(modelo::importar) }
-    val xiaomi = Build.MANUFACTURER.equals("xiaomi", ignoreCase = true)
+    val xiaomi = esXiaomi()
+    val portapapeles = LocalClipboardManager.current
 
     Tarjeta {
         Subtitulo("Que el teléfono no cierre la vigilancia")
@@ -573,7 +635,7 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
         }
         if (xiaomi) {
             Text("Inicio automático", Modifier.padding(top = 16.dp), fontWeight = FontWeight.SemiBold)
-            Texto("Actívalo para Centinela. No puedo comprobar si ya está hecho.")
+            Texto("Actívalo para Centinela. Sin esto no arranca al encender el teléfono ni puede avisarte si la cierran. No puedo comprobar si ya está hecho.")
             Secundario("Abrir inicio automático", Modifier.padding(top = 8.dp)) {
                 abrir(ctx, Intent().setComponent(ComponentName(
                     "com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity",
@@ -585,14 +647,22 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
     }
     Tarjeta {
         Subtitulo("Respaldo")
-        Texto("Guarda en un archivo las apps de confianza, la memoria de cambios y el historial, para recuperarlos si reinstalas. No incluye la clave de abuse.ch.")
+        Texto("Guarda en un archivo las apps de confianza, la memoria de cambios y el historial, para recuperarlos si reinstalas. No incluye la clave de abuse.ch. Es un archivo legible: guárdalo donde solo tú lo veas.")
         Secundario("Guardar respaldo", Modifier.fillMaxWidth().padding(top = 10.dp)) { guardar.launch("centinela-respaldo.json") }
         Secundario("Recuperar respaldo", Modifier.fillMaxWidth().padding(top = 8.dp)) { traer.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
     }
     Tarjeta {
+        Subtitulo("Diagnóstico")
+        Texto("Si algo falla, copia este resumen y mándaselo a quien te ayuda. Lleva el modelo del teléfono y los cierres de Centinela, no tus apps ni tus archivos.")
+        Secundario("Copiar diagnóstico", Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            portapapeles.setText(AnnotatedString(modelo.diagnostico()))
+            Toast.makeText(ctx, "Diagnóstico copiado", Toast.LENGTH_SHORT).show()
+        }
+    }
+    Tarjeta {
         Subtitulo("Virus conocidos en línea")
         if (e.conClave) {
-            Texto("Activa. Consulto en MalwareBazaar la huella de los instaladores, de los archivos sospechosos y de las apps que no son de tienda. Nunca envío el archivo.")
+            Texto("Activa. Consulto en MalwareBazaar la huella de los instaladores, de los archivos sospechosos y de las apps que no son de tienda. Nunca envío el archivo, pero esas consultas quedan ligadas a tu clave.")
             e.problemaNube?.let { Text("La última consulta falló: $it.", color = Nivel.REVISAR.color()) }
             Enlace("Apagar y borrar la clave") { confirmar = true }
         } else {
@@ -614,5 +684,11 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
         Enlace(if (e.actualizandoLista) "Actualizando…" else "Actualizar ahora", !e.actualizandoLista) { modelo.actualizarLista() }
         Texto("Fuente: Echap, stalkerware-indicators, licencia CC BY 4.0.")
     }
+    if (e.respaldo != null) Confirmar(
+        "¿Recuperar este respaldo?",
+        (if (e.respaldoApps.isEmpty()) "No marca ninguna app como de confianza." else "Vas a confiar en: ${e.respaldoApps.joinToString(", ")}.") +
+            " Acéptalo solo si lo guardaste tú.",
+        "Recuperar", modelo::rechazarRespaldo,
+    ) { modelo.aceptarRespaldo() }
     if (confirmar) Confirmar("¿Borrar la clave?", "Dejaré de consultar en línea. Puedes volver a ponerla después.", "Borrar", { confirmar = false }) { modelo.guardarClave("") }
 }

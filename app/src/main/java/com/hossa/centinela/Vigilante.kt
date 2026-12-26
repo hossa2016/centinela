@@ -20,6 +20,7 @@ import android.os.FileObserver
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
@@ -30,6 +31,7 @@ import com.hossa.centinela.nucleo.Informe
 import com.hossa.centinela.nucleo.Nivel
 import com.hossa.centinela.nucleo.Textos
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,7 +49,7 @@ import kotlinx.coroutines.launch
 class Vigilante : Service() {
     private sealed interface Tarea {
         data class App(val paquete: String) : Tarea
-        data class Archivo(val archivo: File) : Tarea
+        data class Archivo(val archivo: File, val reintento: Boolean = false) : Tarea
         /** Se guarda solo cuando lo anterior de la cola ya se revisó: si el sistema mata la app, no se salta nada. */
         data class Marca(val clave: String, val valor: Long) : Tarea
         data object Accesos : Tarea
@@ -61,7 +63,12 @@ class Vigilante : Service() {
     private val archivos = Channel<Tarea>(Channel.UNLIMITED)
     private val recientes = Channel<Unit>(Channel.CONFLATED)
     private val encolados = ConcurrentHashMap.newKeySet<String>()
+    /** Lo que no se pudo consultar en línea o leer. En disco, para no olvidarlo si el sistema cierra la app. */
     private val pendientes = ConcurrentHashMap.newKeySet<String>()
+    private val intentos = ConcurrentHashMap<String, Int>()
+    private val avisados = ConcurrentHashMap.newKeySet<String>()
+    private var ultimaFija = 0L
+    private var revisadosDesdeFija = 0
     private val carpetas = ConcurrentHashMap<String, FileObserver>()
     private val vistos = object : LinkedHashMap<String, String>() {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 20_000
@@ -101,7 +108,11 @@ class Vigilante : Service() {
         }
         iniciada = true
         anotarHueco()
-        ajustes.edit().putBoolean("viva", true).putLong("inicio", System.currentTimeMillis()).apply()
+        ajustes.edit().putBoolean("viva", true).putLong("inicio", System.currentTimeMillis())
+            .remove("detenida").remove("caidaAvisada").apply()
+        pendientes += ajustes.getStringSet("pendientes", emptySet()).orEmpty()
+        analizador.lector.limpiarTemporales()
+        ambito.launch { proteger("archivo que cerró la app") { saltarElQueCerro() } }
         getSystemService(NotificationManager::class.java).cancel(CAIDA)
         consultadoHasta = ajustes.getLong("archivos", System.currentTimeMillis() / 1000)
         ContextCompat.registerReceiver(
@@ -112,7 +123,6 @@ class Vigilante : Service() {
         listOf(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, "enabled_notification_listeners").forEach {
             contentResolver.registerContentObserver(Settings.Secure.getUriFor(it), false, permisos)
         }
-        programarRevivir(this)
         _activo.value = true
         ambito.launch { for (t in urgentes) atender(t) }
         ambito.launch { for (t in archivos) atender(t) }
@@ -141,7 +151,9 @@ class Vigilante : Service() {
     override fun onDestroy() {
         if (iniciada) {
             _activo.value = false
-            ajustes.edit().putBoolean("viva", false).apply()
+            // Si no la apagaste tú, la cerró el sistema: se anota la hora para contártelo.
+            if (activada(this)) ajustes.edit().putLong("detenida", System.currentTimeMillis()).apply()
+            else ajustes.edit().putBoolean("viva", false).apply()
             unregisterReceiver(apps)
             contentResolver.unregisterContentObserver(medios)
             contentResolver.unregisterContentObserver(permisos)
@@ -154,14 +166,21 @@ class Vigilante : Service() {
     /** Si la vigilancia se cortó sin apagarla tú, guarda desde cuándo para contarlo en pantalla. */
     private fun anotarHueco() {
         if (!ajustes.getBoolean("viva", false)) return
-        val salida = try {
-            getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()
+        val inicio = ajustes.getLong("inicio", 0)
+        // La primera salida después de arrancar es la caída de verdad; las siguientes son de procesos abiertos solo un momento.
+        val salidas = try {
+            getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(packageName, 0, 0)
+                .map { it.timestamp }.filter { it > inicio }
         } catch (e: RuntimeException) {
-            null
-        } ?: return
+            emptyList()
+        }
+        val encendido = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+        val desde = (salidas + ajustes.getLong("detenida", 0)).filter { it > inicio }.minOrNull()
+            // Tras un reinicio puede no quedar registro: cuenta desde que el teléfono encendió.
+            ?: encendido.takeIf { it > inicio } ?: return
         val ahora = System.currentTimeMillis()
-        if (salida.timestamp > ajustes.getLong("inicio", 0) && ahora - salida.timestamp > 2 * 60_000L)
-            ajustes.edit().putLong("huecoDesde", salida.timestamp).putLong("huecoHasta", ahora).apply()
+        // Un par de minutos es lo normal al actualizar la app o encender el teléfono.
+        if (ahora - desde > 5 * 60_000L) ajustes.edit().putLong("huecoDesde", desde).putLong("huecoHasta", ahora).apply()
     }
 
     private fun repaso() {
@@ -170,20 +189,55 @@ class Vigilante : Service() {
         analizador.lector.appsDesde(ajustes.getLong("apps", ahora)).forEach { urgentes.trySend(Tarea.App(it)) }
         urgentes.trySend(Tarea.Marca("apps", ahora))
         recientes.trySend(Unit)
-        // Lo que no se pudo consultar en línea se intenta otra vez.
+        // Lo que no se pudo consultar o leer se intenta otra vez, sin repetir el aviso si nada cambió.
         val otra = pendientes.toList()
         pendientes.clear()
-        otra.forEach { if (it.startsWith("/")) encolar(File(it)) else urgentes.trySend(Tarea.App(it)) }
-        if (analizador.lista.toca()) {
+        guardarPendientes()
+        otra.forEach { if (it.startsWith("/")) encolar(File(it), reintento = true) else urgentes.trySend(Tarea.App(it)) }
+        if (analizador.lista.toca()) try {
             analizador.actualizarLista()
+        } catch (e: IOException) {
+            Log.w("Centinela", "No se pudo actualizar la lista", e)
+        }
+        // La lista también se puede actualizar desde la pantalla: se repasa siempre que haya cambiado.
+        if (ajustes.getLong("listaRepasada", 0) != analizador.lista.fecha) {
             urgentes.trySend(Tarea.RepasarEspias)
+            urgentes.trySend(Tarea.Marca("listaRepasada", analizador.lista.fecha))
         }
     }
+
+    private fun guardarPendientes() = ajustes.edit().putStringSet("pendientes", pendientes.toSet()).apply()
+
+    private fun dejarPendiente(que: String) {
+        if (pendientes.size < 300 && pendientes.add(que)) guardarPendientes()
+    }
+
+    /** Si un instalador cerró la app al revisarlo, no se vuelve a abrir en cada arranque: se avisa y se salta. */
+    private fun saltarElQueCerro() {
+        val ruta = ajustes.getString("enCurso", null) ?: return
+        val f = File(ruta)
+        ajustes.edit().remove("enCurso").putString("saltado", "$ruta|${marca(f)}").apply()
+        if (f.isFile) avisar(
+            "No pude revisarlo: ${Textos.visible(f.name)}",
+            "Este archivo cerró a Centinela mientras lo revisaba. Si no lo esperabas, no lo abras y bórralo.", "ruta", ruta, Nivel.PELIGRO,
+        )
+    }
+
+    private fun marca(f: File) = "${f.length()}|${f.lastModified()}"
 
     private suspend fun atender(t: Tarea) = proteger(t.toString()) {
         when (t) {
             is Tarea.App -> revisarApp(t.paquete)
-            is Tarea.Archivo -> { encolados -= t.archivo.path; revisarArchivo(t.archivo) }
+            is Tarea.Archivo -> {
+                encolados -= t.archivo.path
+                try {
+                    revisarArchivo(t.archivo, t.reintento)
+                } catch (e: IOException) {
+                    // Puede estar todavía copiándose. Tres intentos y se deja.
+                    if (t.archivo.isFile && intentos.merge(t.archivo.path, 1, Int::plus)!! <= 3) dejarPendiente(t.archivo.path)
+                    throw e
+                }
+            }
             is Tarea.Marca -> ajustes.edit().putLong(t.clave, t.valor).apply()
             Tarea.Accesos -> revisarAccesos()
             Tarea.RepasarEspias -> repasarEspias()
@@ -207,47 +261,65 @@ class Vigilante : Service() {
         }
     }
 
-    private fun encolar(f: File) {
-        if (encolados.add(f.path)) archivos.trySend(Tarea.Archivo(f))
+    private fun encolar(f: File, reintento: Boolean = false) {
+        // La prueba del usuario no espera detrás de una avalancha.
+        val cola = if (f.name.startsWith(PRUEBA)) urgentes else archivos
+        if (encolados.add(f.path)) cola.trySend(Tarea.Archivo(f, reintento))
     }
 
-    private fun yaVisto(clave: String, marca: String) = synchronized(vistos) { vistos[clave] == marca }
+    private fun visto(clave: String): String? = synchronized(vistos) { vistos[clave] }
     private fun marcarVisto(clave: String, marca: String) = synchronized(vistos) { vistos[clave] = marca }
 
     private fun revisarApp(paquete: String) {
         if (paquete == packageName) return
         val a = analizador.app(paquete) ?: return
-        if (a.sinConsultar && pendientes.size < 300) pendientes += paquete
+        if (a.sinConsultar) dejarPendiente(paquete)
         val marca = "${a.ficha.actualizada}|${a.informe.puntaje}|${a.nivel}|${a.cambios}"
-        if (yaVisto("app:$paquete", marca)) return
+        if (visto("app:$paquete") == marca) return
         when {
-            a.nivel != Nivel.BAJO -> avisar("${a.nivel.texto}: ${Textos.visible(a.ficha.nombre)}", motivo(a.informe), "paquete", paquete)
-            a.cambios.isNotEmpty() -> avisar("Cambió: ${Textos.visible(a.ficha.nombre)}", a.cambios.joinToString("\n"), "paquete", paquete)
-            else -> actualizarFija("Revisé ${Textos.visible(a.ficha.nombre)}: riesgo bajo")
+            a.nivel != Nivel.BAJO -> avisar("${a.nivel.texto}: ${Textos.visible(a.ficha.nombre)}", motivo(a.informe), "paquete", paquete, a.nivel)
+            a.cambios.isNotEmpty() -> avisar("Cambió: ${Textos.visible(a.ficha.nombre)}", a.cambios.joinToString("\n"), "paquete", paquete, Nivel.REVISAR)
+            else -> actualizarFija("${Textos.visible(a.ficha.nombre)}: ${if (a.sinConsultar) "sin señales, falta la consulta en línea" else "riesgo bajo"}")
         }
         marcarVisto("app:$paquete", marca)
     }
 
     private fun motivo(i: Informe) = i.hallazgos.firstOrNull()?.let { "${it.titulo}. ${it.explicacion}" }.orEmpty()
 
-    private fun revisarArchivo(f: File) {
+    private fun revisarArchivo(f: File, reintento: Boolean) {
         if (!f.isFile || f.name.startsWith(".pending-") || f.name.startsWith(".trashed-") ||
             f.extension.lowercase() in setOf("crdownload", "part", "tmp", "download")
         ) return
-        val marca = "${f.length()}|${f.lastModified()}"
-        if (yaVisto(f.path, marca)) return
-        val a = analizador.archivo(f)
+        val marca = marca(f)
+        val antes = visto(f.path)
+        if (!reintento && antes?.substringBeforeLast('|') == marca) return
+        if (ajustes.getString("saltado", null) == "${f.path}|$marca") return
+        // Se anota en disco antes de abrir un instalador, por si está hecho para tumbar a quien lo revise.
+        val delicado = f.extension.lowercase() in setOf("apk", "apks", "xapk", "apkm", "zip")
+        if (delicado) ajustes.edit().putString("enCurso", f.path).commit()
+        val a = try {
+            analizador.archivo(f)
+        } finally {
+            if (delicado) ajustes.edit().remove("enCurso").apply()
+        }
+        intentos.remove(f.path)
+        if (a.sinConsultar) dejarPendiente(f.path)
+        val completa = "$marca|${a.informe.puntaje}"
+        marcarVisto(f.path, completa)
+        // Al reintentar solo se avisa si el resultado es otro.
+        if (antes == completa) return
         val nombre = Textos.visible(f.name)
-        if (a.sinConsultar && pendientes.size < 300) pendientes += f.path else marcarVisto(f.path, marca)
         when {
             a.informe.nivel == Nivel.BAJO -> {
                 // Pudo haber un aviso de cuando la descarga iba por la mitad.
-                getSystemService(NotificationManager::class.java).cancel(f.path.hashCode())
-                actualizarFija("Revisé $nombre: riesgo bajo")
+                if (avisados.remove(f.path)) getSystemService(NotificationManager::class.java).cancel(f.path.hashCode())
+                revisadosDesdeFija++
+                actualizarFija("$nombre: ${if (a.sinConsultar) "sin señales, falta la consulta en línea" else "riesgo bajo"}")
             }
-            a.informe.hallazgos.first().titulo.contains("EICAR") ->
-                avisar("Prueba superada: $nombre", "Centinela detectó el archivo de prueba y te pudo avisar.", "ruta", f.path)
-            else -> avisar("${a.informe.nivel.texto}: $nombre", motivo(a.informe), "ruta", f.path)
+            a.informe.esPrueba -> avisar(
+                "Prueba superada", "Centinela detectó el archivo de prueba y te pudo avisar.", "prueba", f.path, Nivel.BAJO,
+            )
+            else -> avisar("${a.informe.etiqueta}: $nombre", motivo(a.informe), "ruta", f.path, a.informe.nivel)
         }
     }
 
@@ -263,7 +335,7 @@ class Vigilante : Service() {
             if (a.ficha.deFabrica) return@forEach
             avisar(
                 "Recibió control del teléfono: ${Textos.visible(a.ficha.nombre)}",
-                "Acaba de activarse: ${cuales.joinToString(", ")}. Si no fuiste tú, quítaselo ya.", "paquete", paquete,
+                "Acaba de activarse: ${cuales.joinToString(", ")}. Si no fuiste tú, quítaselo ya.", "paquete", paquete, Nivel.PELIGRO,
             )
         }
         if (antes != hoy) ajustes.edit().putStringSet("accesos", hoy).apply()
@@ -317,30 +389,42 @@ class Vigilante : Service() {
 
     private fun fija(texto: String): Notification = NotificationCompat.Builder(this, "vigilancia")
         .setSmallIcon(R.drawable.ic_aviso).setColor(DORADO).setContentTitle("Vigilancia activa").setContentText(texto)
-        .setOngoing(true).setSilent(true).setContentIntent(abrir(this, null, null)).build()
+        .setOngoing(true).setSilent(true).setOnlyAlertOnce(true).setContentIntent(abrir(this, null, null)).build()
 
-    private fun actualizarFija(texto: String) {
-        if (_activo.value) notificar(this, FIJA, fija(texto))
+    /** Como mucho una vez cada diez segundos: con mil fotos, reescribirla mil veces solo gasta batería. */
+    private fun actualizarFija(ultimo: String) {
+        val ahora = System.currentTimeMillis()
+        if (!_activo.value || ahora - ultimaFija < 10_000) return
+        ultimaFija = ahora
+        notificar(this, FIJA, fija(if (revisadosDesdeFija > 1) "Revisé $revisadosDesdeFija archivos seguidos" else "Revisé $ultimo"))
+        revisadosDesdeFija = 0
     }
 
-    private fun avisar(titulo: String, texto: String, tipo: String, valor: String) {
+    private fun avisar(titulo: String, texto: String, tipo: String, valor: String, nivel: Nivel) {
         val ahora = System.currentTimeMillis()
-        val muchos = tipo == "ruta" && synchronized(rafaga) {
+        // Solo se agrupa lo dudoso. Lo de riesgo alto siempre sale con su nombre.
+        val seguidos = if (tipo != "ruta" || nivel == Nivel.PELIGRO) 0 else synchronized(rafaga) {
             while (rafaga.isNotEmpty() && ahora - rafaga.first() > 10 * 60_000L) rafaga.removeFirst()
             rafaga.addLast(ahora)
-            rafaga.size > 5
+            rafaga.size
         }
         // Primero el aviso y después el historial: si la memoria está llena, al menos te enteras.
-        if (muchos) notificar(
-            this, VARIOS, alerta(this, "${rafaga.size} archivos por revisar", "Llegaron muchos seguidos. Míralos en el historial.", "historial", ""),
+        if (seguidos > 5) notificar(
+            this, VARIOS, alerta(this, "$seguidos archivos por revisar", "Llegaron muchos seguidos. Míralos en el historial.", "historial", ""),
         ) else notificar(this, valor.hashCode(), alerta(this, titulo, texto, tipo, valor))
-        analizador.historial.agregar(Alerta(ahora, titulo, texto, tipo, valor))
+        avisados += valor
+        try {
+            analizador.historial.agregar(Alerta(ahora, titulo, texto, tipo, valor))
+        } catch (e: IOException) {
+            Log.w("Centinela", "No se pudo guardar en el historial", e)
+        }
     }
 
     companion object {
         private const val FIJA = 1
         private const val CAIDA = 2
         private const val VARIOS = 3
+        const val PRUEBA = "centinela-prueba-"
         private const val ES_CARPETA = 0x40000000
         private const val DORADO = 0xFF7A5A00.toInt()
         private val _activo = MutableStateFlow(false)
@@ -351,9 +435,11 @@ class Vigilante : Service() {
         fun activada(c: Context) = ajustes(c).getBoolean("activada", false)
 
         fun activar(c: Context, si: Boolean) {
-            val e = ajustes(c).edit().putBoolean("activada", si).remove("huecoDesde").remove("huecoHasta")
-            // Al encenderla se cuenta desde ahora; lo anterior lo cubre el análisis completo.
-            if (si) e.putLong("apps", System.currentTimeMillis()).putLong("archivos", System.currentTimeMillis() / 1000).remove("accesos")
+            val estaba = activada(c)
+            val e = ajustes(c).edit().putBoolean("activada", si)
+            // Solo al encenderla de verdad se cuenta desde ahora. Si estaba encendida y se cayó, hay que revisar lo que se perdió.
+            if (si && !estaba) e.putLong("apps", System.currentTimeMillis()).putLong("archivos", System.currentTimeMillis() / 1000)
+                .remove("accesos").remove("huecoDesde").remove("huecoHasta").putBoolean("viva", false).remove("detenida")
             e.apply()
             if (si) arrancar(c) else {
                 c.stopService(Intent(c, Vigilante::class.java))
@@ -363,6 +449,8 @@ class Vigilante : Service() {
 
         fun arrancar(c: Context): Boolean {
             if (!activada(c)) return false
+            // Antes de arrancar: si Android lo niega, la alarma queda para volver a intentarlo.
+            programarRevivir(c)
             return try {
                 ContextCompat.startForegroundService(c, Intent(c, Vigilante::class.java)); true
             } catch (e: IllegalStateException) {
@@ -379,7 +467,10 @@ class Vigilante : Service() {
             AlarmManager.RTC, System.currentTimeMillis() + AlarmManager.INTERVAL_HALF_HOUR, AlarmManager.INTERVAL_HALF_HOUR, revivir(c),
         )
 
+        /** Una sola vez por caída: repetirlo cada media hora solo lograría que silencies las alertas. */
         fun avisarCaida(c: Context) {
+            if (ajustes(c).getBoolean("caidaAvisada", false)) return
+            ajustes(c).edit().putBoolean("caidaAvisada", true).apply()
             crearCanales(c)
             notificar(c, CAIDA, alerta(c, "La vigilancia se detuvo", "El teléfono cerró Centinela. Toca para reanudarla y revisar lo que llegó.", null, null))
         }
@@ -387,7 +478,7 @@ class Vigilante : Service() {
         private fun alerta(c: Context, titulo: String, texto: String, tipo: String?, valor: String?) =
             NotificationCompat.Builder(c, "alertas").setSmallIcon(R.drawable.ic_aviso).setColor(DORADO)
                 .setContentTitle(titulo).setContentText(texto).setStyle(NotificationCompat.BigTextStyle().bigText(texto))
-                .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).setContentIntent(abrir(c, tipo, valor)).build()
+                .setOnlyAlertOnce(true).setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).setContentIntent(abrir(c, tipo, valor)).build()
 
         // Sin permiso de notificaciones, Android simplemente no la muestra.
         private fun notificar(c: Context, id: Int, n: Notification) = c.getSystemService(NotificationManager::class.java).notify(id, n)
@@ -395,9 +486,16 @@ class Vigilante : Service() {
         private fun abrir(c: Context, tipo: String?, valor: String?): PendingIntent = PendingIntent.getActivity(
             c, "$tipo$valor".hashCode(),
             Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .apply { if (tipo != null) data = Uri.fromParts("centinela", valor.orEmpty(), tipo) },
+                .apply {
+                    if (tipo != null) data = Uri.fromParts("centinela", valor.orEmpty(), tipo)
+                    putExtra("sello", sello(c))
+                },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+
+        /** Contraseña interna: así solo los avisos de Centinela pueden abrir una ficha, y no cualquier app. */
+        fun sello(c: Context): String = ajustes(c).getString("sello", null)
+            ?: java.util.UUID.randomUUID().toString().also { ajustes(c).edit().putString("sello", it).apply() }
 
         fun crearCanales(c: Context) = c.getSystemService(NotificationManager::class.java).createNotificationChannels(
             listOf(
@@ -411,7 +509,9 @@ class Vigilante : Service() {
 /** Reanuda la vigilancia al encender el teléfono o al actualizar Centinela. */
 class AlEncender : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        if (i.action == Intent.ACTION_BOOT_COMPLETED || i.action == Intent.ACTION_MY_PACKAGE_REPLACED) Vigilante.arrancar(c)
+        if (i.action == Intent.ACTION_BOOT_COMPLETED || i.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            if (Vigilante.activada(c) && !Vigilante.arrancar(c)) Vigilante.avisarCaida(c)
+        }
     }
 }
 

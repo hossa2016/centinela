@@ -58,3 +58,8 @@ val Nivel.icono: Int
         Nivel.REVISAR -> R.drawable.ic_revisar
         Nivel.PELIGRO -> R.drawable.ic_alto
     }
+
+/** Lo que se muestra al usuario: «no pude revisarlo» no es lo mismo que «riesgo bajo» ni que «sospechoso». */
+val com.hossa.centinela.nucleo.Informe.etiqueta: String get() = if (sinRevisar) "No pude revisarlo" else nivel.texto
+
+val com.hossa.centinela.nucleo.Informe.esPrueba: Boolean get() = hallazgos.size == 1 && hallazgos[0].titulo.contains("EICAR")

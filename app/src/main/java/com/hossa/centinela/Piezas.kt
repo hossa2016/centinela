@@ -62,9 +62,12 @@ fun Texto(t: String, modifier: Modifier = Modifier) =
 
 /** Forma, color y palabra: cualquiera de los tres basta para entender el nivel. */
 @Composable
-fun Etiqueta(nivel: Nivel, texto: String = nivel.texto) = Row(verticalAlignment = Alignment.CenterVertically) {
-    Icon(painterResource(nivel.icono), null, Modifier.size(18.dp), tint = nivel.color())
-    Text(texto, Modifier.padding(start = 6.dp), color = nivel.color(), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+fun Etiqueta(nivel: Nivel, texto: String = nivel.texto, apagada: Boolean = false) = Row(verticalAlignment = Alignment.CenterVertically) {
+    val color = if (apagada) MaterialTheme.colorScheme.onSurfaceVariant else nivel.color()
+    // El icono crece con la letra.
+    val lado = with(androidx.compose.ui.platform.LocalDensity.current) { 18.sp.toDp() }
+    if (!apagada) Icon(painterResource(nivel.icono), null, Modifier.size(lado), tint = color)
+    Text(texto, Modifier.padding(start = if (apagada) 0.dp else 6.dp), color = color, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
 }
 
 @Composable
@@ -122,7 +125,7 @@ fun Destructivo(texto: String, tocar: () -> Unit) = Button(
 @Composable
 fun Confirmar(titulo: String, texto: String, accion: String, cerrar: () -> Unit, hacer: () -> Unit) = AlertDialog(
     onDismissRequest = cerrar, title = { Text(titulo) }, text = { Text(texto) },
-    confirmButton = { TextButton({ cerrar(); hacer() }) { Text(accion, color = MaterialTheme.colorScheme.error) } },
+    confirmButton = { TextButton({ hacer(); cerrar() }) { Text(accion, color = MaterialTheme.colorScheme.error) } },
     dismissButton = { TextButton(cerrar) { Text("Cancelar", color = MaterialTheme.colorScheme.onSurface) } },
 )
 

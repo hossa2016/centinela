@@ -10,44 +10,60 @@ permissions:
 
 concurrency: centinela
 
+env:
+  # Huella pública de la llave de Centinela. Con otra firma, nadie podría actualizar.
+  HUELLA: 2cf6c7754ad77d7e827df56cc746cd4f4d21cbd2ade48c1d522319ab00ebbd8f
+
 jobs:
   compilar:
     runs-on: ubuntu-latest
-    outputs:
-      firmado: ${{ steps.llave.outputs.firmado }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - name: Llave de firma
-        id: llave
-        env:
-          LLAVE: ${{ secrets.LLAVE_CENTINELA }}
-        run: |
-          if [ -n "$LLAVE" ]; then
-            printf '%s' "$LLAVE" | tr -d ' \r\n' | base64 -d > app/centinela.p12
-            keytool -list -keystore app/centinela.p12 -storepass android -alias centinela > /dev/null \
-              || { echo "::error::El secreto LLAVE_CENTINELA está incompleto. Vuelve a pegarlo."; exit 1; }
-            echo firmado=si >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Falta el secreto LLAVE_CENTINELA: se prueba, pero no se publica."
-            keytool -genkeypair -keystore app/centinela.p12 -storepass android -keypass android -alias centinela \
-              -keyalg EC -groupname secp256r1 -validity 30 -dname "CN=Temporal" -storetype PKCS12
-          fi
       - name: Probar y compilar
         run: |
           chmod +x gradlew
           ./gradlew testReleaseUnitTest assembleRelease --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk centinela.apk
+          mkdir salen
+          cp app/build/outputs/apk/release/app-release-unsigned.apk salen/centinela.apk
+          cp app/build/outputs/mapping/release/mapping.txt salen/
           ./gradlew assembleRelease -PidPrueba=com.fone
-          cp app/build/outputs/apk/release/app-release.apk falsa.apk
-          rm app/centinela.p12
-      - name: Firma y tamaño
+          cp app/build/outputs/apk/release/app-release-unsigned.apk salen/falsa.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: sin-firmar, path: salen }
+
+  # Aquí solo corren herramientas de Android: ninguna dependencia de terceros ve la llave.
+  firmar:
+    needs: compilar
+    runs-on: ubuntu-latest
+    outputs:
+      firmado: ${{ steps.firma.outputs.firmado }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: sin-firmar }
+      - name: Firmar
+        id: firma
+        env:
+          LLAVE: ${{ secrets.LLAVE_CENTINELA }}
         run: |
           B=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          $B/apksigner verify --print-certs centinela.apk | grep SHA-256
+          keytool -genkeypair -keystore temporal.p12 -storepass android -keypass android -alias centinela \
+            -keyalg EC -groupname secp256r1 -validity 30 -dname "CN=Temporal" -storetype PKCS12
+          firma() { $B/zipalign -f -p 4 "$2" listo.apk && $B/apksigner sign --ks "$1" --ks-pass pass:android --ks-key-alias centinela --out "$2" listo.apk; }
+          firma temporal.p12 falsa.apk
+          if [ -n "$LLAVE" ]; then
+            printf '%s' "$LLAVE" | tr -d ' \r\n' | base64 -d > llave.p12
+            firma llave.p12 centinela.apk; rm llave.p12
+            $B/apksigner verify --print-certs centinela.apk | tee firma.txt
+            grep -q "$HUELLA" firma.txt || { echo "::error::La llave no es la de siempre. No se publica."; exit 1; }
+            echo firmado=si >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Falta el secreto LLAVE_CENTINELA: se prueba, pero no se publica."
+            firma temporal.p12 centinela.apk
+          fi
           sha256sum centinela.apk | tee centinela.apk.sha256
           ls -l centinela.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -59,7 +75,7 @@ jobs:
             falsa.apk
 
   probar:
-    needs: compilar
+    needs: firmar
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -67,6 +83,9 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: apks }
+      - name: Versión publicada, para probar la actualización de verdad
+        if: needs.firmar.outputs.firmado == 'si'
+        run: curl -fsSL -o anterior.apk "https://github.com/$GITHUB_REPOSITORY/releases/download/ultima/centinela.apk" || rm -f anterior.apk
       - name: Habilitar KVM
         run: |
           mkdir salida
@@ -103,8 +122,8 @@ jobs:
 
   # Solo se publica lo que ya pasó las pruebas y lleva la firma de siempre.
   publicar:
-    needs: [compilar, probar]
-    if: needs.compilar.outputs.firmado == 'si'
+    needs: [firmar, probar]
+    if: needs.firmar.outputs.firmado == 'si'
     runs-on: ubuntu-latest
     permissions:
       contents: write
