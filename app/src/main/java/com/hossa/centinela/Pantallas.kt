@@ -278,6 +278,7 @@ private fun Cabecera(e: Estado, modelo: Modelo) {
             when {
                 e.analizando -> e.paso
                 !conDatos -> "Revisa tus apps y los archivos que te llegan. Tus archivos no salen del teléfono."
+                !e.listo && incompleto -> "El último análisis (${hora(ctx, e.fecha)}) fue solo de apps. Faltan los archivos, así que está a medias."
                 !e.listo -> "Último análisis: ${hora(ctx, e.fecha)}. Analiza de nuevo para ver los detalles."
                 incompleto && alto + medio == 0 -> "Solo revisé tus apps. Faltan los archivos, así que este resultado está a medias."
                 alto > 0 -> "Empieza por las de riesgo alto y lee el motivo antes de borrar."
