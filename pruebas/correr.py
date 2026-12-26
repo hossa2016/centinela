@@ -13,6 +13,20 @@ def pantalla():
         if "<hierarchy" in x: return x
         time.sleep(2)
     return ""
+def que_se_ve():
+    x = pantalla()
+    print("   foco:", sh("dumpsys window | grep mCurrentFocus").strip()[:200], flush=True)
+    print("   textos:", re.findall(r'text="([^"]+)"', x)[:12], flush=True)
+    print("   proceso:", sh(f"pidof {P}").strip(), flush=True)
+def quitar_dialogo():
+    """El Android virtual recién encendido a veces muestra «System UI isn't responding». Si es de Centinela, es un fallo."""
+    x = pantalla()
+    m = re.search(r'text="([^"]*(?:isn\'t responding|keeps stopping)[^"]*)"', x)
+    if not m: return
+    print("DIÁLOGO", m[1], flush=True)
+    if "Centinela" in m[1]: fallos.append(m[1])
+    b = re.search(r'text="(?:Wait|Close app)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+    if b: a, c, d, e = map(int, b.groups()); sh(f"input tap {(a+d)//2} {(c+e)//2}"); time.sleep(3)
 def tocar(patron, bajar=True):
     for i in range(9):
         m = re.search(patron + r'[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', pantalla())
@@ -21,7 +35,7 @@ def tocar(patron, bajar=True):
             if d - b > 10 and b < 2250: sh(f"input tap {(a+c)//2} {(b+d)//2}"); return True
         if bajar and i > 0: sh("input swipe 500 1700 500 900 300")
         time.sleep(1.5)
-    print("FALLO no encontré", patron, flush=True); fallos.append("no encontré " + patron); return False
+    print("FALLO no encontré", patron, flush=True); que_se_ve(); quitar_dialogo(); fallos.append("no encontré " + patron); return False
 def arriba():
     for _ in range(6): sh("input swipe 500 700 500 2100 150")
     time.sleep(1)
@@ -30,7 +44,7 @@ def espera(que, f, seg):
     while time.time() - t < seg:
         if f(): print("BIEN", que, f"{time.time()-t:.0f}s", flush=True); return
         time.sleep(1)
-    print("FALLO", que, flush=True); fallos.append(que)
+    print("FALLO", que, flush=True); que_se_ve(); quitar_dialogo(); fallos.append(que)
 def avisos(): return sh("dumpsys notification --noredact")
 def servicio(): return "ServiceRecord" in sh(f"dumpsys activity services {P}/.Vigilante")
 def abre(): sh(f"am start -n {P}/.MainActivity"); time.sleep(4)
@@ -42,7 +56,7 @@ if os.path.exists("anterior.apk"):
 else: print(adb("install", "-r", "centinela.apk"))
 sh(f"appops set {P} MANAGE_EXTERNAL_STORAGE deny")
 sh("mkdir -p /sdcard/Download /sdcard/Documents")
-abre(); time.sleep(4); foto("01-primeros-pasos")
+abre(); time.sleep(4); quitar_dialogo(); foto("01-primeros-pasos")
 tocar('text="Analizar solo apps por ahora"')
 espera("análisis solo de apps avisa que faltan archivos", lambda: "Solo revisé tus apps" in pantalla(), 120); foto("02-incompleto")
 sh(f"am force-stop {P}"); abre()

@@ -77,7 +77,11 @@ jobs:
   probar:
     needs: firmar
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
+    # Tres vueltas: un fallo que sale una de cada tres veces también es un fallo.
+    strategy:
+      fail-fast: false
+      matrix: { vuelta: [1, 2, 3] }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
@@ -102,7 +106,7 @@ jobs:
           script: python3 pruebas/correr.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: capturas, path: salida }
+        with: { name: "capturas-${{ matrix.vuelta }}", path: salida }
 
   capturas:
     needs: probar
@@ -112,7 +116,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: capturas, path: salida }
+        with: { pattern: capturas-*, path: salida }
       - env:
           FICHA: ${{ github.token }}
         run: |
