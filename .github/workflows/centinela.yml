@@ -1,0 +1,122 @@
+name: Centinela
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: centinela
+
+jobs:
+  compilar:
+    runs-on: ubuntu-latest
+    outputs:
+      firmado: ${{ steps.llave.outputs.firmado }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Llave de firma
+        id: llave
+        env:
+          LLAVE: ${{ secrets.LLAVE_CENTINELA }}
+        run: |
+          if [ -n "$LLAVE" ]; then
+            printf '%s' "$LLAVE" | tr -d ' \r\n' | base64 -d > app/centinela.p12
+            keytool -list -keystore app/centinela.p12 -storepass android -alias centinela > /dev/null \
+              || { echo "::error::El secreto LLAVE_CENTINELA está incompleto. Vuelve a pegarlo."; exit 1; }
+            echo firmado=si >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Falta el secreto LLAVE_CENTINELA: se prueba, pero no se publica."
+            keytool -genkeypair -keystore app/centinela.p12 -storepass android -keypass android -alias centinela \
+              -keyalg EC -groupname secp256r1 -validity 30 -dname "CN=Temporal" -storetype PKCS12
+          fi
+      - name: Probar y compilar
+        run: |
+          chmod +x gradlew
+          ./gradlew testReleaseUnitTest assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk centinela.apk
+          ./gradlew assembleRelease -PidPrueba=com.fone
+          cp app/build/outputs/apk/release/app-release.apk falsa.apk
+          rm app/centinela.p12
+      - name: Firma y tamaño
+        run: |
+          B=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $B/apksigner verify --print-certs centinela.apk | grep SHA-256
+          sha256sum centinela.apk | tee centinela.apk.sha256
+          ls -l centinela.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apks
+          path: |
+            centinela.apk
+            centinela.apk.sha256
+            falsa.apk
+
+  probar:
+    needs: compilar
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: apks }
+      - name: Habilitar KVM
+        run: |
+          mkdir salida
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 pruebas/correr.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: capturas, path: salida }
+
+  capturas:
+    needs: probar
+    if: always() && needs.probar.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: capturas, path: salida }
+      - env:
+          FICHA: ${{ github.token }}
+        run: |
+          cd salida && git init -q && git checkout -q -b capturas && git add -A
+          git -c user.name=pruebas -c user.email=pruebas@local commit -qm capturas --allow-empty
+          git push -qf "https://x-access-token:$FICHA@github.com/$GITHUB_REPOSITORY" capturas
+
+  # Solo se publica lo que ya pasó las pruebas y lleva la firma de siempre.
+  publicar:
+    needs: [compilar, probar]
+    if: needs.compilar.outputs.firmado == 'si'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: apks }
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ultima
+          name: Última versión
+          body: APK compilado, probado y firmado desde el último cambio en `main`.
+          prerelease: true
+          files: |
+            centinela.apk
+            centinela.apk.sha256
