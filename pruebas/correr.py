@@ -56,6 +56,8 @@ tocar(r'text="Volver"'); time.sleep(2)
 for _ in range(5): sh("input swipe 500 1900 500 300 200")
 time.sleep(2); foto("92-final")
 espera("lista descargada", lambda: "Actualizada el" in pantalla(), 40)
+sh(f"am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:{P}"); time.sleep(4); foto("93-icono")
+sh("input keyevent HOME"); time.sleep(2); sh("input swipe 500 1800 500 400 300"); time.sleep(3); foto("94-cajon")
 log = adb("logcat", "-d"); open("salida/logcat.txt", "w").write(log)
 for l in log.splitlines():
     if "FATAL EXCEPTION" in l or f"ANR in {P}" in l: fallos.append(l)
