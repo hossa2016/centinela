@@ -2,8 +2,11 @@ package com.hossa.centinela.nucleo
 
 enum class Nivel { BAJO, REVISAR, PELIGRO }
 
-/** Una razón concreta, en lenguaje claro, por la que algo suma riesgo. */
-data class Hallazgo(val titulo: String, val explicacion: String, val puntos: Int)
+/**
+ * Una razón concreta, en lenguaje claro, por la que algo suma riesgo.
+ * [pleno]: cuenta completa aunque la app venga de una tienda.
+ */
+data class Hallazgo(val titulo: String, val explicacion: String, val puntos: Int, val pleno: Boolean = false)
 
 /** [confirmado]: coincide con una lista de amenazas conocidas, no es solo una sospecha. */
 data class Informe(val puntaje: Int, val hallazgos: List<Hallazgo>, val confirmado: Boolean = false) {
@@ -17,8 +20,9 @@ data class Informe(val puntaje: Int, val hallazgos: List<Hallazgo>, val confirma
     companion object {
         /** Los [fijos] vienen de listas de amenazas conocidas y nunca se rebajan. */
         fun de(hallazgos: List<Hallazgo>, factor: Double = 1.0, fijos: List<Hallazgo> = emptyList()): Informe {
-            val total = ((hallazgos.sumOf { it.puntos } * factor).toInt() + fijos.sumOf { it.puntos }).coerceIn(0, 100)
-            return Informe(total, (fijos + hallazgos).sortedByDescending { it.puntos }, fijos.isNotEmpty())
+            val (plenos, resto) = hallazgos.partition { it.pleno }
+            val total = (resto.sumOf { it.puntos } * factor).toInt() + (plenos + fijos).sumOf { it.puntos }
+            return Informe(total.coerceIn(0, 100), (fijos + hallazgos).sortedByDescending { it.puntos }, fijos.isNotEmpty())
         }
     }
 }
@@ -36,7 +40,11 @@ data class FichaApp(
     val accesibilidadActiva: Boolean = false,
     val declaraAccesibilidad: Boolean = false,
     val administrador: Boolean = false,
+    val declaraAdministrador: Boolean = false,
     val leeNotificaciones: Boolean = false,
+    val declaraNotificaciones: Boolean = false,
+    /** Puede hacerse pasar por una tarjeta sin contacto (HCE). */
+    val emulaTarjeta: Boolean = false,
     /** null cuando no se puede saber (APK sin instalar). */
     val tieneIcono: Boolean? = null,
     val depurable: Boolean = false,
@@ -51,6 +59,8 @@ data class FichaApp(
     val espia: String? = null,
     /** Descripción si está en MalwareBazaar. */
     val malware: String? = null,
+    /** Momento de la última instalación o actualización. */
+    val actualizada: Long = 0,
 ) {
     val controlaTelefono: Boolean
         get() = accesibilidadActiva || administrador || leeNotificaciones

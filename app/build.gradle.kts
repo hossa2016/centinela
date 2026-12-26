@@ -13,18 +13,27 @@ android {
         applicationId = (findProperty("idPrueba") as String?) ?: "com.hossa.centinela"
         minSdk = 30
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4.0"
     }
 
     signingConfigs {
-        // La llave no va en el repositorio mientras sea público: quien la tenga puede firmar
-        // una «actualización» falsa. Sin ella, GitHub crea una distinta en cada compilación.
-        getByName("debug") {
-            storeFile = file("debug.keystore")
+        // La llave vive en el secreto LLAVE_CENTINELA de GitHub, nunca en el repositorio: quien la tenga
+        // puede firmar una «actualización» falsa. Sin ella se compila con una temporal, solo para probar.
+        create("centinela") {
+            storeFile = file("centinela.p12")
             storePassword = "android"
-            keyAlias = "androiddebugkey"
+            keyAlias = "centinela"
             keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.getByName("centinela")
         }
     }
 

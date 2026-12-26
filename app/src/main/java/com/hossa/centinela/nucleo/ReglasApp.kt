@@ -1,13 +1,15 @@
 package com.hossa.centinela.nucleo
 
-import java.text.Normalizer
-
 object ReglasApp {
     private const val P = "android.permission."
     private val SMS = setOf(P + "READ_SMS", P + "RECEIVE_SMS")
     private val ENVIAR_SMS = P + "SEND_SMS"
     private val ENCIMA = P + "SYSTEM_ALERT_WINDOW"
     private val INSTALAR = P + "REQUEST_INSTALL_PACKAGES"
+    private val VER_APPS = P + "QUERY_ALL_PACKAGES"
+    private val ARCHIVOS = setOf(
+        P + "READ_MEDIA_IMAGES", P + "READ_EXTERNAL_STORAGE", P + "MANAGE_EXTERNAL_STORAGE", P + "READ_MEDIA_VIDEO",
+    )
     private val ESPIA = listOf(
         setOf(P + "RECORD_AUDIO"),
         setOf(P + "ACCESS_BACKGROUND_LOCATION"),
@@ -19,26 +21,43 @@ object ReglasApp {
     /** Marcas muy imitadas, con los identificadores de sus apps originales. */
     private val MARCAS = mapOf(
         "whatsapp" to setOf("com.whatsapp", "com.whatsapp.w4b"),
-        "whatsapp business" to setOf("com.whatsapp.w4b"),
-        "facebook" to setOf("com.facebook.katana"),
-        "instagram" to setOf("com.instagram.android"),
+        "facebook" to setOf("com.facebook.katana", "com.facebook.lite"),
+        "instagram" to setOf("com.instagram.android", "com.instagram.lite"),
         "telegram" to setOf("org.telegram.messenger", "org.telegram.messenger.web"),
-        "google play" to setOf("com.android.vending"),
-        "google play store" to setOf("com.android.vending"),
-        "chrome" to setOf("com.android.chrome"),
+        "google play" to setOf("com.android.vending", "com.google.android.gms"),
+        "play store" to setOf("com.android.vending"),
+        "play protect" to emptySet(),
+        "chrome" to setOf("com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary"),
     )
-    private val BANCOS = setOf(
-        "nequi", "bancolombia", "mi bancolombia", "daviplata", "davivienda", "bbva", "bbva colombia",
-        "banco de bogota", "banco popular", "av villas", "scotiabank colpatria", "nu", "nubank",
-        "lulo bank", "dale!", "movii", "banco agrario", "banco caja social", "paypal", "binance",
+    private val DINERO = setOf(
+        "nequi", "bancolombia", "daviplata", "davivienda", "davibank", "bbva", "banco de bogota", "banco popular",
+        "av villas", "scotiabank", "colpatria", "nubank", "lulo bank", "movii", "banco agrario",
+        "banco caja social", "paypal", "binance", "mercado pago",
     )
+    private val DINERO_EXACTO = setOf("nu", "dale!", "dale")
+    private val ENTIDADES = setOf("simit", "dian", "sisben", "runt", "fiscalia", "policia nacional", "colpensiones")
 
-    fun conocidos(espia: String?, malware: String?): List<Hallazgo> = listOfNotNull(
+    /** Firma de WhatsApp, en SHA-256 y SHA-1. */
+    private val FIRMA_WHATSAPP = setOf(
+        "3987d043d10aefaf5a8710b3671418fe57e0e19b653c9df82558feb5ffce5d44", "38A0F7D505FE18FEC64FBF343ECAAAF310DBD799",
+    )
+    private val REMOTAS = listOf(
+        "com.anydesk.", "com.teamviewer.", "com.carriez.flutter_hbb", "com.sand.airdroid", "com.sand.airmirror",
+        "com.logmein.rescuemobile", "com.splashtop.streamer", "com.zoho.assist", "com.rsupport.",
+    )
+    private val CARNADA = Regex(
+        "^(factura|actualizacion|actualizar|update|invitacion|citacion|comparendo|multa|fotomulta|comprobante|" +
+            "notificacion judicial|proteccion (de )?tarjeta|soporte tecnico|seguridad bancaria)\\b",
+    )
+    private val CREDITO = Regex("\\b(credito|creditos|prestamo|prestamos|plata|efectivo|cash|loan|dinero rapido)")
+
+    fun conocidos(espia: String?, malware: String?, instalada: Boolean = true): List<Hallazgo> = listOfNotNull(
         espia?.let {
             Hallazgo(
                 "App de espionaje conocida",
-                "Coincide con «$it», de una lista pública de apps que se instalan para vigilar a otra persona. " +
-                    "Si crees que alguien te controla, ten en cuenta que quitarla puede avisarle: busca apoyo primero.", 90,
+                "Coincide con «$it», de una lista pública de apps que sirven para vigilar a otra persona. " +
+                    if (instalada) "Puede ser legítima si tú la instalaste, por ejemplo como control parental."
+                    else "No la abras ni la instales, y borra el archivo.", 90,
             )
         },
         malware?.let {
@@ -49,53 +68,63 @@ object ReglasApp {
         },
     )
 
+    /** Factor de rebaja: una tienda ya revisó la app y muchas necesitan estos permisos. */
+    fun factor(f: FichaApp) = when {
+        f.deFabrica -> 0.4
+        !f.deTienda -> 1.0
+        f.accesibilidadActiva || f.administrador -> 0.4
+        else -> 0.2
+    }
+
     fun evaluar(f: FichaApp): Informe {
-        val fijos = conocidos(f.espia, f.malware)
+        val fijos = conocidos(f.espia, f.malware, f.instalada)
         // Las apps de fábrica tienen permisos amplios por diseño: solo se mira quién controla el teléfono.
-        if (f.deFabrica) return Informe.de(control(f), 0.4, fijos)
+        if (f.deFabrica) return Informe.de(control(f), factor(f), fijos)
         val h = mutableListOf<Hallazgo>()
-        val nombre = simple(f.nombre)
+        val nombre = Textos.latino(f.nombre).trim()
         val verbo = if (f.instalada) "Puede" else "Si la instalas y aceptas sus permisos, podrá"
 
         fun tiene(permisos: Set<String>) =
             if (f.instalada) permisos.any { it in f.concedidos } else permisos.any { it in f.pedidos }
 
-        if (!f.deTienda) {
-            MARCAS[nombre]?.let { originales ->
-                if (f.paquete !in originales) h += Hallazgo(
-                    "Usa el nombre de otra app",
-                    "Se llama «${f.nombre}», pero su identificador (${f.paquete}) no es el de la app original. " +
-                        "Puede ser una copia falsa o una versión modificada.", 60,
-                )
-            }
-            if (nombre in BANCOS) h += Hallazgo(
-                "App de dinero instalada por fuera de una tienda",
-                "Se llama «${f.nombre}» y no viene de Google Play. No escribas tu clave: " +
-                    "bórrala e instálala desde la tienda.", 60,
-            )
-            if (f.instalada) h += Hallazgo(
-                "No viene de una tienda",
-                "Se instaló desde un archivo o no se sabe de dónde salió. Si tú la instalaste y confías en ella, " +
-                    "esto solo no es un problema.", 10,
-            )
-        }
+        if (!f.deTienda) identidad(f, nombre, h)
 
         h += control(f)
-        if (!f.accesibilidadActiva && f.declaraAccesibilidad && ENCIMA in f.pedidos) h += Hallazgo(
-            "Podría pedir el control de tu pantalla",
-            "Está preparada para pedirte accesibilidad y para dibujar encima de otras apps. " +
-                "No actives accesibilidad si no sabes para qué la necesita.", 20,
-        )
-
         val sms = tiene(SMS)
+        val encima = ENCIMA in f.pedidos
+        if (!f.deTienda) {
+            if (f.declaraAccesibilidad && !f.accesibilidadActiva) h += Hallazgo(
+                "Podría pedir el control de tu pantalla",
+                "Está preparada para pedirte accesibilidad, el permiso que más usan los troyanos bancarios. " +
+                    "No lo actives si no sabes para qué lo necesita.", 25,
+            )
+            if (f.declaraAdministrador && !f.administrador) h += Hallazgo(
+                "Podría pedir ser administradora",
+                "Si se lo permites, no se dejará desinstalar hasta que le quites ese permiso.", 10,
+            )
+            if (f.declaraNotificaciones && !f.leeNotificaciones) h += Hallazgo(
+                "Podría pedir leer tus notificaciones",
+                "Ahí llegan tus chats y los códigos de verificación.", 10,
+            )
+            if (INSTALAR in f.pedidos && VER_APPS in f.pedidos) h += Hallazgo(
+                "Se comporta como un instalador oculto",
+                "Pide ver todas tus apps e instalar otras. Así llega mucho malware: primero una app que parece normal " +
+                    "y después la peligrosa.", 20,
+            )
+            if (f.emulaTarjeta && P + "NFC" in f.pedidos) h += Hallazgo(
+                "Puede hacerse pasar por una tarjeta",
+                "Usa el NFC para imitar una tarjeta sin contacto. Hay estafas que piden acercar tu tarjeta al celular " +
+                    "para copiarla: no lo hagas.", 40,
+            )
+        }
         if (sms) h += Hallazgo(
             "Lee tus SMS",
             "$verbo leer tus mensajes, incluidos los códigos que manda tu banco.", 20,
         )
-        if (sms && ENCIMA in f.pedidos) h += Hallazgo(
+        if (sms && encima) h += Hallazgo(
             "Combinación típica de robo bancario",
             "Junta lectura de SMS con dibujar encima de otras apps: así se muestra una pantalla falsa del banco " +
-                "y se captura el código de seguridad.", 25,
+                "y se captura el código de seguridad.", 25, pleno = f.accesibilidadActiva,
         )
         if (tiene(setOf(ENVIAR_SMS))) h += Hallazgo(
             "Envía SMS", "$verbo mandar mensajes desde tu línea, lo que puede costarte dinero.", 10,
@@ -106,19 +135,37 @@ object ReglasApp {
             "$verbo acceder a la vez a varios datos íntimos: micrófono, ubicación en segundo plano, " +
                 "llamadas, contactos o SMS.", 30,
         )
-        if (ENCIMA in f.pedidos) h += Hallazgo(
+        if (REMOTAS.any { f.paquete.startsWith(it) }) h += Hallazgo(
+            "Permite manejar tu teléfono a distancia",
+            "Es una app de soporte remoto legítima, pero es la favorita de las estafas por teléfono. " +
+                "Si alguien te llamó y te pidió instalarla, cuelga y desinstálala.", 30, pleno = true,
+        )
+        val pideDatos = P + "READ_CONTACTS" in f.pedidos && ARCHIVOS.any { it in f.pedidos } &&
+            (SMS + setOf(P + "READ_CALL_LOG", P + "ACCESS_FINE_LOCATION", P + "ACCESS_COARSE_LOCATION")).any { it in f.pedidos }
+        if (pideDatos && CREDITO.containsMatchIn(nombre)) h += Hallazgo(
+            "Se parece a una app de préstamos extorsivos",
+            "Ofrece dinero y pide tus contactos, tus fotos y otros datos. Las apps «gota a gota» los usan para " +
+                "amenazar a tus conocidos. Un banco no necesita tus fotos ni tus contactos.", 45, pleno = true,
+        )
+        if (encima) h += Hallazgo(
             "Pide dibujar encima de otras apps",
             "Muchas apps lo usan para burbujas o ventanas flotantes, pero también sirve para tapar otra app " +
-                "con una pantalla falsa.", 5,
+                "con una pantalla falsa.", 3,
         )
         if (INSTALAR in f.pedidos) h += Hallazgo(
             "Pide instalar otras apps",
             "Podría proponerte instalar más programas. Android siempre te pedirá confirmar.", 5,
         )
-        if (f.tieneIcono == false && !f.deTienda) h += Hallazgo(
-            "No aparece en tu lista de apps",
-            "No tiene ícono para abrirla. Hay complementos legítimos así, pero el malware también se esconde de esa forma.", 25,
-        )
+        if (f.tieneIcono == false && !f.deTienda) {
+            h += Hallazgo(
+                "No aparece en tu lista de apps",
+                "No tiene ícono para abrirla. Hay complementos legítimos así, pero el malware también se esconde de esa forma.", 25,
+            )
+            if (espia >= 2) h += Hallazgo(
+                "Está escondida y puede vigilarte",
+                "No muestra ícono y tiene acceso a datos íntimos como el micrófono o tu ubicación.", 30,
+            )
+        }
         if (f.targetSdk < 23) h += Hallazgo(
             "Hecha para un Android muy viejo",
             "Con ese truco recibe sus permisos sin preguntarte uno por uno.", 25,
@@ -127,8 +174,45 @@ object ReglasApp {
             "Es una versión de prueba",
             "Está compilada para desarrollo y queda menos protegida. Es normal en apps que tú mismo compilas.", 5,
         )
-        // Una tienda ya revisó la app y muchas necesitan estos permisos: pesa menos, pero se muestra igual.
-        return Informe.de(h, if (f.deTienda) 0.4 else 1.0, fijos)
+        return Informe.de(h, factor(f), fijos)
+    }
+
+    /** ¿Es quien dice ser? Solo tiene sentido en apps que no vienen de una tienda. */
+    private fun identidad(f: FichaApp, nombre: String, h: MutableList<Hallazgo>) {
+        fun nombra(marca: String) = Regex("(^|[^a-z0-9])" + Regex.escape(marca) + "($|[^a-z0-9])").containsMatchIn(nombre)
+        val marca = MARCAS.entries.firstOrNull { nombra(it.key) }
+        // «Stickers para WhatsApp» habla de la marca, no se hace pasar por ella.
+        val complemento = Regex("\\b(para|for|de|to|en)\\s+(tu\\s+)?${Regex.escape(marca?.key ?: "-")}").containsMatchIn(nombre)
+        when {
+            marca != null && f.paquete !in marca.value && !complemento -> h += Hallazgo(
+                "Usa el nombre de otra app",
+                "Se llama «${Textos.visible(f.nombre)}», pero su identificador (${f.paquete}) no es el de la app original. " +
+                    "Puede ser una copia falsa o una versión modificada.", 60,
+            )
+            f.paquete == "com.whatsapp" && f.firma.isNotEmpty() &&
+                f.firma !in FIRMA_WHATSAPP && f.certificados.none { it in FIRMA_WHATSAPP } -> h += Hallazgo(
+                "WhatsApp modificado",
+                "Dice ser WhatsApp, pero no lo firmó WhatsApp. Quien lo modificó podría leer tus chats.", 60,
+            )
+            nombre in DINERO_EXACTO || DINERO.any { nombra(it) } -> h += Hallazgo(
+                "App de dinero instalada por fuera de una tienda",
+                "Se llama «${Textos.visible(f.nombre)}» y no viene de Google Play. No escribas tu clave: " +
+                    "bórrala e instálala desde la tienda.", 60,
+            )
+            ENTIDADES.any { nombra(it) } -> h += Hallazgo(
+                "Dice ser de una entidad oficial",
+                "Usa el nombre de una entidad pública, pero no viene de Google Play. Las entidades no mandan apps por chat.", 55,
+            )
+            CARNADA.containsMatchIn(nombre) -> h += Hallazgo(
+                "Se presenta como un documento o una actualización",
+                "Una factura, una citación o una actualización no llegan como una app aparte. Es una carnada muy común.", 30,
+            )
+        }
+        if (f.instalada) h += Hallazgo(
+            "No viene de una tienda",
+            "Se instaló desde un archivo o no se sabe de dónde salió. Si tú la instalaste y confías en ella, " +
+                "esto solo no es un problema.", 10,
+        )
     }
 
     private fun control(f: FichaApp): List<Hallazgo> = buildList {
@@ -146,7 +230,4 @@ object ReglasApp {
             "Ve todo lo que te llega: chats, correos y códigos de verificación.", 15,
         ))
     }
-
-    private fun simple(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD)
-        .replace(Regex("[\\p{M}\\p{Cf}]"), "").trim().lowercase()
 }

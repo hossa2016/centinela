@@ -1,13 +1,15 @@
 package com.hossa.centinela
 
 import android.content.Context
-import android.util.Log
 import com.hossa.centinela.nucleo.ListaEchap
 import com.hossa.centinela.nucleo.ReglasEnlace
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+
+/** Sin esto, Android manda el modelo del teléfono en cada conexión. */
+const val AGENTE = "Centinela"
 
 /** Baja la lista de apps espía directamente de Echap. Solo descarga: no envía nada del teléfono. */
 class ListaEspias(private val ctx: Context) {
@@ -41,6 +43,7 @@ class ListaEspias(private val ctx: Context) {
         val c = URL("https://raw.githubusercontent.com/AssoEchap/stalkerware-indicators/master/$nombre")
             .openConnection() as HttpURLConnection
         try {
+            c.setRequestProperty("User-Agent", AGENTE)
             c.connectTimeout = 15_000
             c.readTimeout = 30_000
             if (c.responseCode != 200) throw IOException("Error ${c.responseCode} al bajar la lista")
@@ -72,6 +75,7 @@ object Acortados {
             val c = URL(actual.replaceFirst(Regex("(?i)^http://"), "https://")).openConnection() as HttpURLConnection
             try {
                 c.instanceFollowRedirects = false
+                c.setRequestProperty("User-Agent", AGENTE)
                 c.connectTimeout = 10_000
                 c.readTimeout = 10_000
                 val codigo = c.responseCode
@@ -87,32 +91,4 @@ object Acortados {
         }
         return actual
     }
-}
-
-data class Alerta(val cuando: Long, val titulo: String, val texto: String, val tipo: String, val valor: String)
-
-/** Las últimas alertas, para que no se pierdan al borrar la notificación. */
-class Historial(ctx: Context) {
-    private val archivo = File(ctx.filesDir, "historial.jsonl")
-
-    @Synchronized
-    fun agregar(a: Alerta) {
-        val l = org.json.JSONObject().put("c", a.cuando).put("t", a.titulo).put("x", a.texto).put("k", a.tipo).put("v", a.valor).toString()
-        val previas = if (archivo.exists()) archivo.readLines() else emptyList()
-        archivo.writeText((previas.takeLast(199) + l).joinToString("\n", postfix = "\n"))
-    }
-
-    /** De la más nueva a la más vieja. */
-    @Synchronized
-    fun leer(): List<Alerta> = if (!archivo.exists()) emptyList() else archivo.readLines().mapNotNull {
-        try {
-            val j = org.json.JSONObject(it)
-            Alerta(j.getLong("c"), j.getString("t"), j.getString("x"), j.getString("k"), j.getString("v"))
-        } catch (e: org.json.JSONException) {
-            Log.w("Centinela", "Línea del historial dañada", e); null
-        }
-    }.reversed()
-
-    @Synchronized
-    fun vaciar() { archivo.delete() }
 }

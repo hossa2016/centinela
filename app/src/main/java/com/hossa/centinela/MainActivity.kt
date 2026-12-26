@@ -1,6 +1,7 @@
 package com.hossa.centinela
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,6 +14,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Ninguna otra app puede dibujar encima mientras decides si confiar en algo o borrarlo.
+        if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
         setContent { Tema { Pantallas(modelo) } }
         if (savedInstanceState == null) atender(intent)
     }
@@ -30,7 +33,11 @@ class MainActivity : ComponentActivity() {
         }
         if (texto != null) return modelo.recibirTexto(texto.take(10_000).toString())
         val u = i.data?.takeIf { it.scheme == "centinela" } ?: return
-        if (u.fragment == "paquete") modelo.abrir(u.schemeSpecificPart, null) else modelo.abrir(null, u.schemeSpecificPart)
+        when (u.fragment) {
+            "paquete" -> modelo.abrir(u.schemeSpecificPart, null)
+            "ruta" -> modelo.abrir(null, u.schemeSpecificPart)
+            "historial" -> modelo.abrirPantalla("historial")
+        }
     }
 
     override fun onResume() {

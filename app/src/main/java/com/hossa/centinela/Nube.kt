@@ -17,7 +17,11 @@ class Nube(ctx: Context) {
 
     var clave: String
         get() = ajustes.getString("clave", "").orEmpty()
-        set(v) { ajustes.edit().putString("clave", v.trim()).apply(); problema = null }
+        set(v) {
+            // Las claves de abuse.ch son letras y números; otra cosa rompería la cabecera de la consulta.
+            ajustes.edit().putString("clave", v.filter { it.isLetterOrDigit() && it.code < 128 || it in "-_" }).apply()
+            problema = null
+        }
 
     /** Último motivo por el que no se pudo consultar, para mostrarlo en vez de callarlo. */
     @Volatile var problema: String? = null
@@ -26,17 +30,19 @@ class Nube(ctx: Context) {
 
     fun reiniciar() { problema = null; pausaHasta = 0 }
 
-    /** Devuelve la familia ("" si no tiene nombre) cuando está en la base, o null si no está o no se pudo consultar. */
+    /** [malware]: familia, "" si no tiene nombre, o null si no está. [pendiente]: no se pudo consultar, no significa «limpio». */
+    data class Respuesta(val malware: String?, val pendiente: Boolean = false)
+
     @Synchronized
-    fun consultar(sha256: String): String? {
+    fun consultar(sha256: String): Respuesta {
         val k = clave
-        if (k.isEmpty()) return null
+        if (k.isEmpty()) return Respuesta(null)
         vistas.getString(sha256, null)?.split('|', limit = 3)?.takeIf { it.size == 3 }?.let { (si, cuando, nombre) ->
-            if (si == "1") return nombre
+            if (si == "1") return Respuesta(nombre)
             // «No está» caduca: una muestra nueva puede tardar días en aparecer.
-            if (System.currentTimeMillis() - (cuando.toLongOrNull() ?: 0) < 3 * 86_400_000L) return null
+            if (System.currentTimeMillis() - (cuando.toLongOrNull() ?: 0) < 3 * 86_400_000L) return Respuesta(null)
         }
-        if (System.currentTimeMillis() < pausaHasta) return null
+        if (System.currentTimeMillis() < pausaHasta) return Respuesta(null, pendiente = true)
         return try {
             val r = pedir("https://mb-api.abuse.ch/api/v1/", "query=get_info&hash=$sha256", k)
             val nombre = when (r.optString("query_status")) {
@@ -45,11 +51,9 @@ class Nube(ctx: Context) {
                 else -> throw IOException("MalwareBazaar respondió «${r.optString("query_status")}»")
             }
             vistas.edit().putString(sha256, "${if (nombre != null) 1 else 0}|${System.currentTimeMillis()}|${nombre.orEmpty()}").apply()
-            nombre
+            Respuesta(nombre)
         } catch (e: IOException) {
             fallo(e.message)
-        } catch (e: JSONException) {
-            fallo("MalwareBazaar dio una respuesta que no entiendo")
         }
     }
 
@@ -63,10 +67,10 @@ class Nube(ctx: Context) {
         }
     }
 
-    private fun fallo(motivo: String?): String? {
+    private fun fallo(motivo: String?): Respuesta {
         problema = motivo ?: "Sin conexión con MalwareBazaar"
         pausaHasta = System.currentTimeMillis() + 60_000
-        return null
+        return Respuesta(null, pendiente = true)
     }
 
     private fun pedir(direccion: String, cuerpo: String, clave: String): JSONObject {
@@ -77,6 +81,7 @@ class Nube(ctx: Context) {
             c.readTimeout = 15_000
             c.doOutput = true
             c.setRequestProperty("Auth-Key", clave)
+            c.setRequestProperty("User-Agent", AGENTE)
             c.outputStream.use { it.write(cuerpo.toByteArray()) }
             when (val codigo = c.responseCode) {
                 200 -> Unit
@@ -85,6 +90,8 @@ class Nube(ctx: Context) {
                 else -> throw IOException("abuse.ch no está disponible (error $codigo)")
             }
             return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+        } catch (e: JSONException) {
+            throw IOException("abuse.ch dio una respuesta que no entiendo")
         } catch (e: java.net.UnknownHostException) {
             throw IOException("No hay conexión a internet")
         } catch (e: java.net.SocketTimeoutException) {

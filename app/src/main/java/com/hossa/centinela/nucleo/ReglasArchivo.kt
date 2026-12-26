@@ -2,12 +2,12 @@ package com.hossa.centinela.nucleo
 
 import java.io.File
 import java.io.IOException
-import java.util.zip.ZipFile
+import java.io.RandomAccessFile
 
 enum class Tipo(val texto: String) {
-    APK("instalador de Android"), DEX("código de Android"), ELF("programa de Linux o Android"),
-    EXE("programa de Windows"), ZIP("archivo comprimido"), PDF("PDF"), HTML("página web"),
-    IMAGEN("imagen"), VIDEO("video"), OTRO("otro tipo"),
+    APK("instalador de Android"), PAQUETE("paquete con instaladores de Android"), DEX("código de Android"),
+    ELF("programa de Linux o Android"), EXE("programa de Windows"), ZIP("archivo comprimido"), PDF("PDF"),
+    HTML("página web"), IMAGEN("imagen"), VIDEO("video"), OTRO("otro tipo"),
 }
 
 data class AnalisisArchivo(val tipo: Tipo, val hallazgos: List<Hallazgo>)
@@ -15,48 +15,85 @@ data class AnalisisArchivo(val tipo: Tipo, val hallazgos: List<Hallazgo>)
 object ReglasArchivo {
     private const val LIMITE = 8 * 1024 * 1024
     // Archivo de prueba estándar e inofensivo que usan todos los antivirus. Va partido a propósito.
-    private val EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}" + "\$EICAR-STANDARD-ANTIVIRUS" + "-TEST-FILE!\$H+H*"
+    val EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}" + "\$EICAR-STANDARD-ANTIVIRUS" + "-TEST-FILE!\$H+H*"
 
-    private val INOFENSIVAS = setOf(
-        "jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "mp4", "3gp", "mkv", "mov", "avi", "webm",
-        "mp3", "ogg", "opus", "m4a", "wav", "pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "vcf",
+    private val MEDIOS = setOf(
+        "jpg", "jpeg", "jfif", "png", "gif", "webp", "avif", "heic", "heif", "bmp", "svg", "mp4", "m4v", "3gp", "mkv", "mov",
+        "avi", "webm", "mpg", "mpeg", "mp3", "ogg", "opus", "m4a", "aac", "flac", "wav", "pdf", "txt", "csv", "vcf", "rtf",
     )
-    private val INSTALADORES = setOf("apk", "apks", "xapk", "apkm")
+    private val INOFENSIVAS = MEDIOS + setOf("doc", "docx", "docm", "xls", "xlsx", "xlsm", "ppt", "pptx", "odt", "ods", "epub", "html", "htm")
+    private val PAQUETES = setOf("apks", "xapk", "apkm")
+    private val INSTALADORES = PAQUETES + "apk"
+    private val EJECUTABLES = INSTALADORES + setOf("exe", "scr", "js", "vbs", "bat", "cmd", "lnk", "jar", "msi", "hta")
 
     @Throws(IOException::class)
     fun analizar(archivo: File): AnalisisArchivo {
-        val nombre = archivo.name
+        // Los puntos y espacios del final no cambian el archivo, pero esconden la extensión.
+        val nombre = archivo.name.trimEnd('.', ' ')
         val ext = extension(nombre)
-        val cabeza = leer(archivo, 512)
+        val cabeza = leer(archivo, 1024)
         val h = mutableListOf<Hallazgo>()
         var tipo = tipoPorCabeza(cabeza, ext)
 
-        if (tipo == Tipo.ZIP) {
-            try {
-                ZipFile(archivo).use { z ->
-                    if (z.getEntry("AndroidManifest.xml") != null) tipo = Tipo.APK
-                    else if (ext !in INSTALADORES &&
-                        z.entries().asSequence().take(20_000).any { extension(it.name) == "apk" }
-                    ) h += Hallazgo(
-                        "Trae un instalador adentro",
-                        "Este comprimido contiene un APK. Es una forma común de pasar malware por chat o correo.", 30,
-                    )
+        val zipAlFinal = tipo != Tipo.ZIP && ext in MEDIOS && terminaEnZip(archivo)
+        if (tipo == Tipo.ZIP || zipAlFinal) when (val z = Indice.leer(archivo)) {
+            is Indice.Leido -> {
+                val apkDentro = z.nombres.any { extension(it) == "apk" }
+                when {
+                    "AndroidManifest.xml" in z.nombres && ext !in setOf("aar", "jar") -> tipo = Tipo.APK
+                    ext in PAQUETES && apkDentro -> tipo = Tipo.PAQUETE
+                    tipo == Tipo.ZIP -> {
+                        if (z.nombres.any { extension(it) in INSTALADORES }) h += Hallazgo(
+                            "Trae un instalador adentro",
+                            "Este comprimido contiene una app. Es una forma común de pasar malware por chat o correo.", 30,
+                        )
+                        if (z.conClave) h += Hallazgo(
+                            "Comprimido con clave",
+                            "No puedo revisar lo que trae. Ponerle clave es un truco para que los antivirus no miren: " +
+                                "ábrelo solo si sabes quién lo mandó.", 25,
+                        )
+                        if (z.nombres.any { it.endsWith("vbaProject.bin") }) h += Hallazgo(
+                            "Documento con macros",
+                            "Trae un programa adentro. En el celular casi no afecta, pero no lo abras en un computador.", 25,
+                        )
+                        if (ext in MEDIOS) h += Hallazgo(
+                            "Archivo disfrazado",
+                            "Su nombre termina en «.$ext», pero por dentro es un archivo comprimido.", 40,
+                        )
+                    }
                 }
-            } catch (e: Exception) {
-                if (ext in INSTALADORES) h += Hallazgo(
+            }
+            Indice.Ilegible -> if (tipo == Tipo.ZIP) h += when (ext) {
+                in INSTALADORES -> Hallazgo(
                     "Instalador dañado o manipulado",
                     "No se puede abrir de forma normal. Puede ser una descarga incompleta o un intento de evitar que lo revisen.", 35,
                 )
+                in MEDIOS -> Hallazgo(
+                    "Archivo disfrazado que no se deja abrir",
+                    "Dice ser «.$ext», por dentro es un comprimido y está alterado para que no lo revisen. No lo abras.", 60,
+                )
+                else -> Hallazgo("No pude abrirlo por dentro", "Puede ser una descarga incompleta.", 10)
             }
+            Indice.Enorme -> h += Hallazgo(
+                "Comprimido anormal", "Su índice es gigantesco. Se usa para bloquear a los programas que intentan revisarlo.", 40,
+            )
         }
 
-        if (tipo in setOf(Tipo.APK, Tipo.DEX, Tipo.ELF, Tipo.EXE) && ext in INOFENSIVAS) h += Hallazgo(
-            "Archivo disfrazado",
-            "Su nombre termina en «.$ext», pero por dentro es un ${tipo.texto}. No lo abras.", 85,
-        )
+        val programa = tipo in setOf(Tipo.APK, Tipo.DEX, Tipo.ELF, Tipo.EXE)
+        when {
+            programa && ext in INOFENSIVAS -> h += Hallazgo(
+                "Archivo disfrazado", "Su nombre termina en «.$ext», pero por dentro es un ${tipo.texto}. No lo abras.", 85,
+            )
+            tipo == Tipo.APK && ext in setOf("", "zip", "bin") -> h += Hallazgo(
+                "Instalador sin identificar", "Es una app de Android, pero su nombre no lo dice.", 25,
+            )
+            tipo == Tipo.APK && ext !in INSTALADORES -> h += Hallazgo(
+                "Archivo disfrazado", "Por dentro es un instalador de Android, aunque su nombre termina en «.$ext».", 60,
+            )
+        }
         val partes = nombre.lowercase().split('.').map { it.trim() }
-        if (partes.size >= 3 && partes.last() in INSTALADORES + setOf("exe", "scr", "js", "vbs", "bat") &&
-            partes[partes.size - 2] in INOFENSIVAS
+        if (partes.size >= 3 && partes.last() in EJECUTABLES &&
+            partes[partes.size - 2] in INOFENSIVAS - setOf("csv", "html", "htm", "txt", "svg")
         ) h += Hallazgo(
             "Nombre engañoso",
             "Aparenta ser «.${partes[partes.size - 2]}», pero en realidad es «.${partes.last()}».", 60,
@@ -65,7 +102,7 @@ object ReglasArchivo {
             "Nombre con letras invisibles",
             "Usa caracteres ocultos que cambian el orden del texto para esconder qué tipo de archivo es.", 60,
         )
-        if (tipo == Tipo.APK && ext !in INOFENSIVAS) h += Hallazgo(
+        if (tipo in setOf(Tipo.APK, Tipo.PAQUETE) && ext in INSTALADORES) h += Hallazgo(
             "Es un instalador",
             "Al abrirlo instala una app que no pasó por la tienda. Si no lo buscaste tú, bórralo.", 10,
         )
@@ -74,25 +111,64 @@ object ReglasArchivo {
             "Archivo de prueba EICAR",
             "Es el archivo inofensivo que se usa para comprobar que un antivirus funciona. La detección sirve.", 100,
         )
-        if (tipo == Tipo.PDF) {
-            val t = String(leer(archivo, LIMITE), Charsets.ISO_8859_1)
-            if (Regex("/Launch\\b").containsMatchIn(t)) h += Hallazgo(
-                "PDF que intenta abrir programas",
-                "Contiene una orden para ejecutar algo fuera del documento. Un PDF normal no lo necesita.", 45,
-            )
-            if (Regex("/(JavaScript|JS)\\b").containsMatchIn(t)) h += Hallazgo(
-                "PDF con código",
-                "Trae instrucciones que se ejecutan al abrirlo. Algunos formularios legítimos también las usan.", 25,
-            )
-        }
-        if (tipo == Tipo.HTML) {
-            val t = String(leer(archivo, LIMITE), Charsets.ISO_8859_1)
-            if (Regex("type\\s*=\\s*[\"']?password", RegexOption.IGNORE_CASE).containsMatchIn(t)) h += Hallazgo(
-                "Página que pide una clave",
-                "Es una página web guardada con un campo de contraseña. Así funcionan muchos engaños que llegan por chat o correo.", 40,
-            )
-        }
+        if (tipo == Tipo.PDF) pdf(String(leer(archivo, LIMITE), Charsets.ISO_8859_1), h)
+        if (tipo == Tipo.HTML) html(String(leer(archivo, LIMITE), Charsets.ISO_8859_1), ext, h)
         return AnalisisArchivo(tipo, h)
+    }
+
+    private fun pdf(crudo: String, h: MutableList<Hallazgo>) {
+        // Dentro de stream…endstream hay fotos y fuentes: ahí cualquier texto aparece por azar.
+        val t = StringBuilder()
+        var i = 0
+        while (i < crudo.length) {
+            val a = crudo.indexOf("stream", i)
+            if (a < 0) { t.append(crudo, i, crudo.length); break }
+            t.append(crudo, i, a)
+            val b = crudo.indexOf("endstream", a + 6)
+            if (b < 0) break
+            i = b + 9
+        }
+        // PDF permite escribir /JavaScript como /J#61vaScript.
+        val texto = Regex("#([0-9A-Fa-f]{2})").replace(t) { it.groupValues[1].toInt(16).toChar().toString() }
+        if (Regex("/Launch\\b").containsMatchIn(texto)) h += Hallazgo(
+            "PDF que intenta abrir programas",
+            "Contiene una orden para ejecutar algo fuera del documento. Un PDF normal no lo necesita.", 45,
+        )
+        if (Regex("/(JavaScript|JS)\\b").containsMatchIn(texto)) {
+            val formulario = Regex("AF(Number|Date|Simple|Special|Time|Percent|Range)").containsMatchIn(texto)
+            h += Hallazgo(
+                "PDF con código",
+                if (formulario) "Trae instrucciones para calcular o revisar un formulario. Es normal en formularios."
+                else "Trae instrucciones que se ejecutan al abrirlo. Un documento corriente no las necesita.", if (formulario) 10 else 25,
+            )
+        }
+        val enlaces = Regex("/URI\\s*\\(([^)]{4,500})\\)").findAll(texto).map { it.groupValues[1] }.distinct().take(50)
+            .map { ReglasEnlace.analizar(it) }.filter { it.informe.nivel != Nivel.BAJO && !it.acortado }.toList()
+        enlaces.maxByOrNull { it.informe.puntaje }?.let {
+            h += Hallazgo(
+                "PDF con un enlace sospechoso",
+                "Lleva a «${Textos.visible(it.sitio, 60)}». ${it.informe.hallazgos.first().titulo}.", if (it.informe.nivel == Nivel.PELIGRO) 60 else 30,
+            )
+        }
+    }
+
+    private fun html(t: String, ext: String, h: MutableList<Hallazgo>) {
+        fun tiene(r: String) = Regex(r, RegexOption.IGNORE_CASE).containsMatchIn(t)
+        if (tiene("type\\s*=\\s*[\"']?password")) h += Hallazgo(
+            "Página que pide una clave",
+            "Es una página web guardada con un campo de contraseña. Así funcionan muchos engaños que llegan por chat o correo.", 40,
+        )
+        if (tiene("createObjectURL|msSaveBlob") && tiene("atob\\(|fromCharCode|Uint8Array") && tiene("download"))
+            h += Hallazgo("Página que fabrica un archivo", "Al abrirla arma un archivo y lo descarga sin que pase por ningún filtro.", 50)
+        else if (tiene("document\\.write\\s*\\(\\s*(atob|unescape|decodeURIComponent)")) h += Hallazgo(
+            "Página que esconde su contenido", "Lo que muestra viene cifrado para que no se pueda revisar.", 40,
+        )
+        if (tiene("http-equiv\\s*=\\s*[\"']?refresh[^>]{0,80}url\\s*=\\s*[\"']?https?:")) h += Hallazgo(
+            "Página que te lleva a otra", "Al abrirla salta sola a un sitio de internet.", 30,
+        )
+        if (ext == "svg" && tiene("<script")) h += Hallazgo(
+            "Imagen con código", "Es un dibujo que ejecuta instrucciones al abrirse en el navegador. Una imagen normal no las trae.", 45,
+        )
     }
 
     private fun tipoPorCabeza(b: ByteArray, ext: String): Tipo {
@@ -103,11 +179,11 @@ object ReglasArchivo {
             s.startsWith("dex\n") -> Tipo.DEX
             empieza(0x7F, 0x45, 0x4C, 0x46) -> Tipo.ELF
             esExe(b) -> Tipo.EXE
-            s.contains("%PDF-") -> Tipo.PDF
+            s.trimStart().startsWith("%PDF-") || (ext == "pdf" && s.contains("%PDF-")) -> Tipo.PDF
             empieza(0xFF, 0xD8, 0xFF) || empieza(0x89, 0x50, 0x4E, 0x47) || s.startsWith("GIF8") ||
                 (s.startsWith("RIFF") && s.drop(8).startsWith("WEBP")) -> Tipo.IMAGEN
             s.drop(4).startsWith("ftyp") -> Tipo.VIDEO
-            ext in setOf("html", "htm", "xhtml", "mht", "mhtml") ||
+            ext in setOf("html", "htm", "xhtml", "mht", "mhtml", "svg") ||
                 s.trimStart().lowercase().let { it.startsWith("<!doctype html") || it.startsWith("<html") } -> Tipo.HTML
             else -> Tipo.OTRO
         }
@@ -121,7 +197,13 @@ object ReglasArchivo {
         return pe >= 64 && pe + 1 < b.size && b[pe] == 'P'.code.toByte() && b[pe + 1] == 'E'.code.toByte()
     }
 
-    private fun extension(nombre: String) = nombre.substringAfterLast('.', "").trim().lowercase()
+    /** Un archivo puede ser a la vez una foto y un comprimido pegado detrás. */
+    private fun terminaEnZip(f: File): Boolean = f.length() > 22 && RandomAccessFile(f, "r").use { r ->
+        r.seek(r.length() - 22)
+        r.readInt() == 0x504B0506
+    }
+
+    fun extension(nombre: String) = nombre.substringAfterLast('/').substringAfterLast('.', "").trim().lowercase()
 
     // readNBytes solo existe desde Android 13, por eso se lee a mano.
     private fun leer(f: File, max: Int): ByteArray = f.inputStream().use { e ->
@@ -133,5 +215,58 @@ object ReglasArchivo {
             n += r
         }
         b.copyOf(n)
+    }
+}
+
+/**
+ * Lee solo los nombres de un ZIP, a mano y con tope de memoria. ZipFile rechaza los archivos con marcas falsas de
+ * cifrado y puede agotar la memoria con un índice gigante: dos trucos para que no los revisen.
+ */
+sealed interface Indice {
+    data class Leido(val nombres: Set<String>, val conClave: Boolean) : Indice
+    data object Ilegible : Indice
+    data object Enorme : Indice
+
+    companion object {
+        private const val TOPE = 16L * 1024 * 1024
+        private const val MAX_NOMBRES = 100_000
+
+        fun leer(f: File): Indice = RandomAccessFile(f, "r").use { r ->
+            val largo = r.length()
+            if (largo < 22) return Ilegible
+            val cola = ByteArray(minOf(largo, 22L + 65_535).toInt())
+            r.seek(largo - cola.size)
+            r.readFully(cola)
+            val fin = (cola.size - 22 downTo 0).firstOrNull { cola.entero(it) == 0x06054B50L } ?: return Ilegible
+            val tam = cola.entero(fin + 12)
+            val pos = cola.entero(fin + 16)
+            if (tam == 0xFFFFFFFFL || pos == 0xFFFFFFFFL) return Ilegible
+            if (tam > TOPE) return Enorme
+            // Puede haber datos pegados antes del ZIP: el índice termina justo donde empieza el cierre.
+            val real = largo - cola.size + fin - tam
+            val b = listOf(pos, real).distinct().firstNotNullOfOrNull { p ->
+                if (p < 0 || p + tam > largo || tam < 46) null else {
+                    val x = ByteArray(tam.toInt())
+                    r.seek(p)
+                    r.readFully(x)
+                    x.takeIf { it.entero(0) == 0x02014B50L }
+                }
+            } ?: return if (tam == 0L) Leido(emptySet(), false) else Ilegible
+            val nombres = LinkedHashSet<String>()
+            var clave = false
+            var i = 0
+            // El número de entradas que declara el archivo puede ser falso: se recorre hasta el final.
+            while (i + 46 <= b.size && b.entero(i) == 0x02014B50L) {
+                val n = b.corto(i + 28)
+                if (i + 46 + n > b.size) break
+                if (nombres.size < MAX_NOMBRES) nombres += String(b, i + 46, n, Charsets.UTF_8)
+                if (b.corto(i + 8) and 1 != 0) clave = true
+                i += 46 + n + b.corto(i + 30) + b.corto(i + 32)
+            }
+            Leido(nombres, clave)
+        }
+
+        private fun ByteArray.corto(i: Int) = (this[i].toInt() and 0xFF) or ((this[i + 1].toInt() and 0xFF) shl 8)
+        private fun ByteArray.entero(i: Int) = corto(i).toLong() or (corto(i + 2).toLong() shl 16)
     }
 }

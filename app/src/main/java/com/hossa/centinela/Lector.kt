@@ -10,6 +10,8 @@ import android.os.storage.StorageManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import com.hossa.centinela.nucleo.FichaApp
+import com.hossa.centinela.nucleo.ReglasArchivo
+import com.hossa.centinela.nucleo.Textos
 import java.io.File
 import java.security.MessageDigest
 
@@ -17,6 +19,7 @@ import java.security.MessageDigest
 class Lector(private val ctx: Context) {
     private val pm = ctx.packageManager
     private val flags = PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or
+        PackageManager.GET_RECEIVERS or
         PackageManager.GET_SIGNING_CERTIFICATES
     private val tiendas = setOf(
         "com.android.vending", "com.xiaomi.mipicks", "com.xiaomi.market",
@@ -88,16 +91,21 @@ class Lector(private val ctx: Context) {
         val concedidos = pedidos.filterIndexed { i, _ ->
             estado != null && i < estado.size && estado[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0
         }
+        fun servicio(permiso: String) = info.services.orEmpty().any { it.permission == "android.permission.$permiso" }
         val firmas = info.signingInfo?.apkContentsSigners.orEmpty().map { it.toByteArray() }
         return FichaApp(
             paquete = info.packageName,
-            nombre = ai.loadLabel(pm).toString().ifBlank { info.packageName },
+            // El nombre lo elige la app: se limpia para que no pueda alterar los avisos.
+            nombre = Textos.visible(ai.loadLabel(pm).toString(), 60).ifBlank { info.packageName },
             version = info.versionName.orEmpty(),
             instalada = instalada,
             pedidos = pedidos.toSet(),
             concedidos = concedidos.toSet(),
-            declaraAccesibilidad = info.services.orEmpty()
-                .any { it.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE" },
+            declaraAccesibilidad = servicio("BIND_ACCESSIBILITY_SERVICE"),
+            declaraNotificaciones = servicio("BIND_NOTIFICATION_LISTENER_SERVICE"),
+            emulaTarjeta = servicio("BIND_NFC_SERVICE"),
+            declaraAdministrador = info.receivers.orEmpty().any { it.permission == "android.permission.BIND_DEVICE_ADMIN" },
+            actualizada = info.lastUpdateTime,
             depurable = ai.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
             targetSdk = ai.targetSdkVersion,
             firma = firmas.map { resumen("SHA-256", it) }.sorted().joinToString(","),
@@ -148,9 +156,50 @@ class Lector(private val ctx: Context) {
     fun archivos(): Sequence<File> = raices().asSequence()
         .flatMap { r -> r.walkTopDown().onEnter(::entrar).filter { it.isFile } }
 
-    /** Carpetas donde suelen caer archivos nuevos. */
-    fun carpetasVigiladas(): List<File> = raices().flatMap { r ->
-        r.walkTopDown().maxDepth(8).onEnter { entrar(it) && it.name != "DCIM" }
-            .filter { it.isDirectory }.take(1500).toList()
+    /** Primero donde más llegan archivos; el resto por niveles, hasta el tope. */
+    fun carpetasVigiladas(): List<File> {
+        val salida = LinkedHashSet<File>()
+        val cola = ArrayDeque<File>()
+        for (r in raices()) {
+            listOf(
+                "Download", "Documents", "Bluetooth", "Telegram", "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents",
+                "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Documents",
+                "Android/media/org.telegram.messenger",
+            ).map { File(r, it) }.filterTo(salida) { it.isDirectory }
+            cola += r
+        }
+        while (cola.isNotEmpty() && salida.size < 800) {
+            val d = cola.removeFirst()
+            salida += d
+            d.listFiles { h -> h.isDirectory && entrar(h) }?.let { cola += it }
+        }
+        return salida.toList()
+    }
+
+    /** Saca el instalador principal de un .xapk o .apks a un archivo temporal, usa [ver] con él y lo borra. */
+    fun <T> conApkInterno(paquete: File, ver: (File) -> T): T? {
+        val temporal = File.createTempFile("interno", ".apk", ctx.cacheDir)
+        try {
+            java.util.zip.ZipFile(paquete).use { z ->
+                val apks = z.entries().asSequence().take(20_000).filter { ReglasArchivo.extension(it.name) == "apk" }.toList()
+                val e = apks.find { it.name == "base.apk" } ?: apks.maxByOrNull { it.size } ?: return null
+                z.getInputStream(e).use { entra ->
+                    temporal.outputStream().use { sale ->
+                        val b = ByteArray(128 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = entra.read(b)
+                            if (n < 0) break
+                            total += n
+                            if (total > 400_000_000L) return null
+                            sale.write(b, 0, n)
+                        }
+                    }
+                }
+            }
+            return ver(temporal)
+        } finally {
+            temporal.delete()
+        }
     }
 }
