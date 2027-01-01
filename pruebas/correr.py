@@ -125,7 +125,7 @@ foto("055-silenciada"); cuelga("+584121234567")
 abre(); arriba(); espera("queda en la lista", lambda: "Silenciadas (1)" in pantalla() or tocar('text="Silenciadas .1."'), 40); foto("056-lista")
 tocar('content-desc="Volver"', bajar=False)
 # Un mensaje sin enlace, guardado como sospechoso.
-sh(f"am start -n {P}/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Mama\\ cambie\\ de\\ numero\\ me\\ puedes\\ transferir\\ 200\\ mil'")
+sh(f"am start -n {P}/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Mama\ cambie\ de\ numero\ me\ puedes\ transferir\ 200\ mil'")
 espera("estafa sin enlace", lambda: "Parece una estafa" in pantalla(), 20); foto("057-mensaje")
 tocar('text="Guardar en Sospechosos"'); time.sleep(2); tocar('content-desc="Volver"', bajar=False); time.sleep(1)
 arriba(); tocar(r'text="Llamadas y mensajes[^"]*"'); time.sleep(2); tocar(r'text="Mensajes guardados[^"]*"'); foto("058-guardado")

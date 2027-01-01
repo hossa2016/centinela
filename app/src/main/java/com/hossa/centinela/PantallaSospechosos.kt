@@ -110,7 +110,7 @@ private fun TarjetaLlamadas(e: Estado, modelo: Modelo) = Tarjeta {
         "Filtro de llamadas",
         when {
             !Filtro.disponible(ctx) -> "Este teléfono no permite filtrar llamadas."
-            funciona -> "Activo. Te digo qué se sabe de los números que no tienes en contactos."
+            funciona -> "Activo. Te digo qué se sabe de los números que no tienes en contactos. Si te están llamando, baja las notificaciones para verlo."
             f.activo -> "Detenido: otra app filtra las llamadas ahora."
             else -> "Apagado. Te avisa si un número no está en tus contactos y bloquea los que elijas."
         },
@@ -126,7 +126,7 @@ private fun TarjetaLlamadas(e: Estado, modelo: Modelo) = Tarjeta {
     else {
         if (!e.permisoAvisos) Text("No puedo avisarte: faltan las notificaciones.", color = Nivel.REVISAR.color())
         Text("Silenciar sin colgar", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-        Texto("El teléfono no suena, pero la llamada queda en tu registro.")
+        Texto("No suena, pero verás la llamada en pantalla y queda en tu registro.")
         Interruptor("Del exterior", "Números que no son de Colombia.", f.exterior) { si -> modelo.filtrar { it.copy(exterior = si) } }
         Interruptor("Números ocultos", "Los que no dejan ver quién llama. Algunos hospitales llaman así.", f.ocultas) { si -> modelo.filtrar { it.copy(ocultas = si) } }
         Interruptor("Todo el que no esté en contactos", "Si insiste en menos de cinco minutos, suena.", f.desconocidas) { si -> if (si) avisar = true else modelo.filtrar { it.copy(desconocidas = false) } }
