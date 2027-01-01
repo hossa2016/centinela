@@ -191,7 +191,6 @@ Trabajo desde casa, gana ${"$"}300.000 diarios dando like https://wa.me/57300999
 Crédito aprobado de ${"$"}2.000.000 sin codeudor https://prestamos-rapidos.co/app.apk
 Descarga la app https://cdn.archivos-app.com/nequi.apk?token=1&v=2
 Descarga la app https://cdn.archivos-app.com/get?f=nequi.apk&v=2
-https://xn--80a1acn3a.com/ 
 https://раураӏ.com/
 https://nequı.com/
 http://185.220.101.5/bancolombia

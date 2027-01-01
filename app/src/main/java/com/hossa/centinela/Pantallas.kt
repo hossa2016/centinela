@@ -112,6 +112,7 @@ fun Pantallas(modelo: Modelo) {
                 archivo != null -> DetalleArchivo(archivo, cerrarDetalle) { cerrarDetalle(); modelo.borrar(archivo.archivo) }
                 pantalla == "enlaces" -> PantallaEnlaces(e, modelo, cerrarPantalla)
                 pantalla == "historial" -> PantallaHistorial(e, modelo, cerrarPantalla)
+                pantalla == "revision" -> PantallaRevision(e, modelo, { modelo.abrir(it, null) }, cerrarPantalla)
                 pantalla == "ajustes" -> PantallaAjustes(e, modelo, cerrarPantalla)
                 else -> LazyColumn(
                     state = lista,
@@ -124,6 +125,7 @@ fun Pantallas(modelo: Modelo) {
                     if (e.listo) porRevisar(e, { paquete = it }, { ruta = it })
                     if (e.fecha != 0L && !e.analizando) item { Proteccion(e, modelo) { pantalla = "ajustes" } }
                     if (e.fecha != 0L) item { Vigilancia(e, modelo) }
+                    item { Secundario("¿Me vigilan?", Modifier.fillMaxWidth()) { pantalla = "revision" } }
                     item {
                         val juntos = LocalDensity.current.fontScale <= 1.3f
                         val historial = if (e.historial.isEmpty()) "Historial" else "Historial (${e.historial.size})"
@@ -598,15 +600,15 @@ private fun PantallaHistorial(e: Estado, modelo: Modelo, volver: () -> Unit) = C
         }
         items(e.historial) { a ->
             Surface(
-                { modelo.abrir(a.valor.takeIf { a.tipo == "paquete" }, a.valor.takeIf { a.tipo == "ruta" }) }, Modifier.fillMaxWidth(),
-                enabled = a.tipo != "prueba",
+                { if (a.tipo == "revision") modelo.abrirPantalla("revision") else modelo.abrir(a.valor.takeIf { a.tipo == "paquete" }, a.valor.takeIf { a.tipo == "ruta" }) }, Modifier.fillMaxWidth(),
+                enabled = a.tipo !in setOf("prueba", "nota"),
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Texto(hora(ctx, a.cuando))
                     Text(a.titulo, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                     Texto(a.texto)
-                    if (a.tipo != "prueba") Text("Ver detalle", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
+                    if (a.tipo !in setOf("prueba", "nota")) Text("Ver detalle", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -627,6 +629,7 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
     val xiaomi = esXiaomi()
     val portapapeles = LocalClipboardManager.current
 
+    AjusteCandado(e, modelo)
     Tarjeta {
         Subtitulo("Que el teléfono no cierre la vigilancia")
         Text(if (e.bateriaLibre) "Batería sin restricción: listo" else "Batería sin restricción: falta", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)

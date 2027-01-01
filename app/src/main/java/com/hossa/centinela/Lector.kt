@@ -41,6 +41,13 @@ class Lector(private val ctx: Context) {
         null
     }
 
+    /** Apps que pueden crear una VPN. */
+    fun esVpn(paquete: String): Boolean = try {
+        pm.getPackageInfo(paquete, PackageManager.GET_SERVICES).services.orEmpty().any { it.permission == "android.permission.BIND_VPN_SERVICE" }
+    } catch (e: PackageManager.NameNotFoundException) {
+        false
+    }
+
     fun instalada(paquete: String): Boolean = try {
         pm.getPackageInfo(paquete, 0); true
     } catch (e: PackageManager.NameNotFoundException) {

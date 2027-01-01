@@ -67,6 +67,32 @@ tocar(r'checkable="true"'); espera("servicio activo", lambda: servicio() and "Vi
 arriba(); foto("03-vigilancia"); time.sleep(12)
 tocar('text="Probar ahora"'); espera("probar ahora", lambda: "Funciona: detect" in pantalla(), 60); foto("04-probar")
 
+# «¿Me vigilan?»: con la depuración encendida y sin PIN tiene que decirlo.
+arriba(); tocar('text="¿Me vigilan\\?"')
+espera("revisión de vigilancia", lambda: "depuración USB está encendida" in pantalla() or "cosas por revisar" in pantalla(), 30); foto("041-me-vigilan")
+sh("input swipe 500 1900 500 500 400"); time.sleep(1); foto("042-me-vigilan-abajo")
+tocar('content-desc="Volver"', bajar=False)
+# Certificado añadido a mano, como haría quien quiere leer tu conexión.
+subprocess.run("openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out ca.pem -days 30 -subj '/CN=Espia de prueba' 2>/dev/null", shell=True)
+h = subprocess.run("openssl x509 -in ca.pem -noout -subject_hash_old", shell=True, capture_output=True, text=True).stdout.strip()
+adb("root"); time.sleep(5); adb("wait-for-device"); adb("push", "ca.pem", f"/data/local/tmp/{h}.0")
+D = "/data/misc/user/0/cacerts-added"
+print(sh(f"mkdir -p {D} && cp /data/local/tmp/{h}.0 {D}/ && chown -R system:system {D} && chmod 755 {D} && chmod 644 {D}/{h}.0 && restorecon -R {D}; am broadcast -a android.security.action.TRUST_STORE_CHANGED"))
+espera("aviso de certificado nuevo", lambda: "Certificado nuevo" in avisos(), 40)
+# Bloqueo con PIN.
+sh("locksettings set-pin 1234"); abre(); arriba(); tocar('text="Ajustes y respaldo"'); time.sleep(2); foto("043-candado")
+tocar(r'checkable="true"', bajar=False); time.sleep(4); foto("044-pide-pin"); sh("input text 1234"); sh("input keyevent 66")
+espera("bloqueo activado", lambda: "Activo. Pide tu huella" in pantalla(), 20); foto("045-candado-activo")
+sh(f"am force-stop {P}"); abre(); time.sleep(3)
+if "Ajustes y respaldo" in pantalla(): fallos.append("se abrió sin pedir el PIN")
+sh("input keyevent 4"); espera("queda cerrada si se cancela", lambda: "Centinela está bloqueada" in pantalla(), 15); foto("046-bloqueada")
+tocar('text="Desbloquear"', bajar=False); time.sleep(4); sh("input text 1234"); sh("input keyevent 66")
+espera("abre con el PIN", lambda: "Ajustes y respaldo" in pantalla() or "Vigilancia automática" in pantalla(), 20)
+arriba(); tocar('text="Ajustes y respaldo"'); time.sleep(2); tocar(r'checkable="true"', bajar=False); time.sleep(4); sh("input text 1234"); sh("input keyevent 66")
+espera("bloqueo quitado", lambda: "Apagado. Actívalo" in pantalla(), 20); tocar('content-desc="Volver"', bajar=False)
+sh("locksettings clear --old 1234")
+espera("servicio sigue activo", servicio, 30)
+
 # Un APK disfrazado de foto y con marca falsa de cifrado, que ZipFile se niega a abrir.
 b = bytearray(open("falsa.apk", "rb").read()); i = 0
 while (i := b.find(b"PK\x01\x02", i)) >= 0: b[i + 8] |= 1; i += 4

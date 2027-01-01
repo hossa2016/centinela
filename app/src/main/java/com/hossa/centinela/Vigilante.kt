@@ -13,6 +13,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -22,6 +26,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.security.KeyChain
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -29,6 +34,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.hossa.centinela.nucleo.Informe
 import com.hossa.centinela.nucleo.Nivel
+import com.hossa.centinela.nucleo.ReglasEntorno
 import com.hossa.centinela.nucleo.Textos
 import java.io.File
 import java.io.IOException
@@ -53,6 +59,7 @@ class Vigilante : Service() {
         /** Se guarda solo cuando lo anterior de la cola ya se revisó: si el sistema mata la app, no se salta nada. */
         data class Marca(val clave: String, val valor: Long) : Tarea
         data object Accesos : Tarea
+        data object Entorno : Tarea
         data object Carpetas : Tarea
         data object RepasarEspias : Tarea
     }
@@ -91,6 +98,16 @@ class Vigilante : Service() {
         override fun onChange(propio: Boolean) { urgentes.trySend(Tarea.Accesos) }
     }
 
+    private val entorno = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(propio: Boolean) { urgentes.trySend(Tarea.Entorno) }
+    }
+    private val certificados = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { urgentes.trySend(Tarea.Entorno) }
+    }
+    private val vpn = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(n: Network) { urgentes.trySend(Tarea.Entorno) }
+    }
+
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -123,6 +140,14 @@ class Vigilante : Service() {
         listOf(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, "enabled_notification_listeners").forEach {
             contentResolver.registerContentObserver(Settings.Secure.getUriFor(it), false, permisos)
         }
+        listOf(
+            Settings.Secure.getUriFor(Settings.Secure.ENABLED_INPUT_METHODS), Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
+            Settings.Global.getUriFor(Settings.Global.ADB_ENABLED),
+        ).forEach { contentResolver.registerContentObserver(it, false, entorno) }
+        ContextCompat.registerReceiver(this, certificados, IntentFilter(KeyChain.ACTION_TRUST_STORE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_VPN).removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), vpn,
+        )
         _activo.value = true
         ambito.launch { for (t in urgentes) atender(t) }
         ambito.launch { for (t in archivos) atender(t) }
@@ -157,6 +182,9 @@ class Vigilante : Service() {
             unregisterReceiver(apps)
             contentResolver.unregisterContentObserver(medios)
             contentResolver.unregisterContentObserver(permisos)
+            contentResolver.unregisterContentObserver(entorno)
+            unregisterReceiver(certificados)
+            getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(vpn)
             carpetas.values.forEach { it.stopWatching() }
         }
         ambito.cancel()
@@ -185,6 +213,7 @@ class Vigilante : Service() {
 
     private fun repaso() {
         urgentes.trySend(Tarea.Accesos)
+        urgentes.trySend(Tarea.Entorno)
         val ahora = System.currentTimeMillis()
         analizador.lector.appsDesde(ajustes.getLong("apps", ahora)).forEach { urgentes.trySend(Tarea.App(it)) }
         urgentes.trySend(Tarea.Marca("apps", ahora))
@@ -240,6 +269,7 @@ class Vigilante : Service() {
             }
             is Tarea.Marca -> ajustes.edit().putLong(t.clave, t.valor).apply()
             Tarea.Accesos -> revisarAccesos()
+            Tarea.Entorno -> revisarEntorno()
             Tarea.RepasarEspias -> repasarEspias()
             Tarea.Carpetas -> if (Environment.isExternalStorageManager())
                 analizador.lector.carpetasVigiladas().forEach(::mirar)
@@ -341,6 +371,18 @@ class Vigilante : Service() {
         if (antes != hoy) ajustes.edit().putStringSet("accesos", hoy).apply()
     }
 
+    /** Avisa si aparece un teclado, un certificado o una VPN, o si alguien enciende la depuración USB. */
+    private fun revisarEntorno() {
+        val hoy = ReglasEntorno.claves(Entornos(this, analizador).leer())
+        val antes = ajustes.getStringSet("entorno", null)
+        // La primera vez solo se anota cómo está el teléfono; lo que ya había se ve en «¿Me vigilan?».
+        if (antes != null) ReglasEntorno.nuevas(antes, hoy).forEach { (clave, aviso) ->
+            avisar(aviso.first, aviso.second, "revision", clave, Nivel.REVISAR)
+        }
+        val guardar = ReglasEntorno.recordar(antes.orEmpty(), hoy.keys)
+        if (antes != guardar) ajustes.edit().putStringSet("entorno", guardar).apply()
+    }
+
     /** La lista nueva puede incluir apps que ya estaban instaladas. */
     private fun repasarEspias() {
         val control = analizador.lector.Control()
@@ -439,7 +481,7 @@ class Vigilante : Service() {
             val e = ajustes(c).edit().putBoolean("activada", si)
             // Solo al encenderla de verdad se cuenta desde ahora. Si estaba encendida y se cayó, hay que revisar lo que se perdió.
             if (si && !estaba) e.putLong("apps", System.currentTimeMillis()).putLong("archivos", System.currentTimeMillis() / 1000)
-                .remove("accesos").remove("huecoDesde").remove("huecoHasta").putBoolean("viva", false).remove("detenida")
+                .remove("accesos").remove("entorno").remove("huecoDesde").remove("huecoHasta").putBoolean("viva", false).remove("detenida")
             e.apply()
             if (si) arrancar(c) else {
                 c.stopService(Intent(c, Vigilante::class.java))

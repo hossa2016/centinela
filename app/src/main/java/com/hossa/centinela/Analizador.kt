@@ -1,6 +1,7 @@
 package com.hossa.centinela
 
 import android.content.Context
+import com.hossa.centinela.nucleo.AppEntorno
 import com.hossa.centinela.nucleo.Cambios
 import com.hossa.centinela.nucleo.Conocidas
 import com.hossa.centinela.nucleo.FichaApp
@@ -73,6 +74,11 @@ class Analizador private constructor(ctx: Context) {
     /** Repaso rápido contra la lista de apps espía, sin calcular huellas. */
     fun esEspia(paquete: String, control: Lector.Control): Boolean =
         control.ficha(paquete)?.let(conocidas::app) != null
+
+    /** Quién es una app, sin calcular huellas ni tocar lo que se recuerda de ella. */
+    fun ligera(paquete: String, control: Lector.Control): AppEntorno? = control.ficha(paquete)?.let {
+        AppEntorno(it.paquete, it.nombre, it.deFabrica, it.deTienda, esConfiable(it))
+    }
 
     fun archivo(f: File): ArchivoRevisado {
         val a = ReglasArchivo.analizar(f)

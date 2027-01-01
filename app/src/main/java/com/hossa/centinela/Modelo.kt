@@ -11,8 +11,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hossa.centinela.nucleo.EnlaceRevisado
 import com.hossa.centinela.nucleo.Nivel
+import com.hossa.centinela.nucleo.Punto
 import com.hossa.centinela.nucleo.ReglasArchivo
 import com.hossa.centinela.nucleo.ReglasEnlace
+import com.hossa.centinela.nucleo.ReglasEntorno
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -81,6 +83,9 @@ data class Estado(
     /** Respaldo leído, a la espera de que el usuario confirme en qué apps va a confiar. */
     val respaldo: Analizador.Respaldo? = null,
     val respaldoApps: List<String> = emptyList(),
+    val candado: Boolean = false,
+    /** Resultado de «¿Me vigilan?»; null mientras se revisa. */
+    val revision: List<Punto>? = null,
 ) {
     private val niveles get() = (apps + fabrica).map { it.nivel } + archivos.map { it.informe.nivel }
     val peligros get() = niveles.count { it == Nivel.PELIGRO }
@@ -113,7 +118,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
             bateriaLibre = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName),
             vigilancia = Vigilante.activada(ctx), vigilando = Vigilante.activo.value,
             huecoDesde = v.getLong("huecoDesde", 0), huecoHasta = v.getLong("huecoHasta", 0),
-            conClave = analizador.nube.clave.isNotEmpty(), fechaLista = analizador.lista.fecha,
+            candado = Candado.puesto(ctx), conClave = analizador.nube.clave.isNotEmpty(), fechaLista = analizador.lista.fecha,
             fecha = resumen.getLong("fecha", 0), resumenAlto = resumen.getInt("alto", 0), resumenRevisar = resumen.getInt("revisar", 0),
             fechaConArchivos = resumen.getBoolean("archivos", false),
         )
@@ -142,7 +147,30 @@ class Modelo(app: Application) : AndroidViewModel(app) {
     fun vigilar(si: Boolean) {
         Vigilante.activar(ctx, si)
         _estado.update { situacion(it).copy(prueba = null) }
-        if (si) esperarArranque()
+        if (si) esperarArranque() else viewModelScope.launch {
+            // Queda escrito: si alguien la apaga a tus espaldas, lo verás en el historial.
+            withContext(Dispatchers.IO) {
+                try {
+                    analizador.historial.agregar(Alerta(System.currentTimeMillis(), "Vigilancia apagada", "Alguien la apagó desde Centinela. Si no fuiste tú, enciéndela y activa el bloqueo en Ajustes.", "nota", "vigilancia"))
+                } catch (e: IOException) {
+                    Log.w("Centinela", "No se pudo guardar en el historial", e)
+                }
+            }
+            leerHistorial()
+        }
+    }
+
+    fun refrescar() = _estado.update { situacion(it) }
+
+    fun revisarEntorno() {
+        _estado.update { it.copy(revision = null) }
+        viewModelScope.launch {
+            val puntos = withContext(Dispatchers.IO) {
+                val hoy = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(System.currentTimeMillis())
+                ReglasEntorno.revisar(Entornos(ctx, analizador).leer(), hoy)
+            }
+            _estado.update { it.copy(revision = puntos) }
+        }
     }
 
     /** Vuelve a encenderla sin olvidar lo que llegó mientras estaba caída. */
@@ -164,7 +192,13 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         _estado.update { e ->
             // Solo cuentan las que siguen en el teléfono.
             e.copy(historial = historial, nuevas = historial.filter { it.cuando > e.fecha && e.fecha > 0 && it.tipo != "prueba" }
-                .distinctBy { it.valor }.count { if (it.tipo == "ruta") File(it.valor).exists() else lector.instalada(it.valor) })
+                .distinctBy { it.valor }.count {
+                    when (it.tipo) {
+                        "ruta" -> File(it.valor).exists()
+                        "paquete" -> lector.instalada(it.valor)
+                        else -> it.tipo == "revision"
+                    }
+                })
         }
     }
 

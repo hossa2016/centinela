@@ -4,6 +4,8 @@ App personal que revisa las apps y los archivos de un teléfono Android (11 o su
 
 - **Vigilancia automática** de apps y archivos nuevos, con aviso si el teléfono la cierra y un botón para probarla.
 - **Control del teléfono:** avisa cuando una app recibe accesibilidad, notificaciones o administración.
+- **¿Me vigilan?:** revisa teclados, certificados, VPN, depuración USB, control del teléfono y bloqueo de pantalla, y guía la revisión de WhatsApp y Google. La vigilancia avisa si algo de eso cambia.
+- **Bloqueo con huella** o PIN para que nadie más apague la vigilancia.
 - **Cambios:** permisos nuevos, otra firma, ícono escondido o cambio de nombre.
 - **Estafas frecuentes:** bancos y entidades falsas, control remoto, préstamos extorsivos y copia de tarjetas por NFC.
 - **Archivos:** instaladores disfrazados o alterados, PDF y páginas con trampas.
