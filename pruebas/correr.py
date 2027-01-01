@@ -85,7 +85,10 @@ tocar(r'checkable="true"', bajar=False); time.sleep(4); foto("044-pide-pin"); sh
 espera("bloqueo activado", lambda: "Activo. Pide tu huella" in pantalla(), 20); foto("045-candado-activo")
 sh(f"am force-stop {P}"); abre(); time.sleep(3)
 if "Ajustes y respaldo" in pantalla(): fallos.append("se abrió sin pedir el PIN")
-sh("input keyevent 4"); espera("queda cerrada si se cancela", lambda: "Centinela está bloqueada" in pantalla(), 15); foto("046-bloqueada")
+for _ in range(3):  # El primer «atrás» solo cierra el teclado del PIN.
+    if "BiometricPrompt" not in sh("dumpsys window | grep mCurrentFocus"): break
+    sh("input keyevent 4"); time.sleep(2)
+espera("queda cerrada si se cancela", lambda: "Centinela está bloqueada" in pantalla(), 15); foto("046-bloqueada")
 tocar('text="Desbloquear"', bajar=False); time.sleep(4); sh("input text 1234"); sh("input keyevent 66")
 espera("abre con el PIN", lambda: "Ajustes y respaldo" in pantalla() or "Vigilancia automática" in pantalla(), 20)
 arriba(); tocar('text="Ajustes y respaldo"'); time.sleep(2); tocar(r'checkable="true"', bajar=False); time.sleep(4); sh("input text 1234"); sh("input keyevent 66")
