@@ -9,7 +9,9 @@ App personal que revisa las apps y los archivos de un teléfono Android (11 o su
 - **Cambios:** permisos nuevos, otra firma, ícono escondido o cambio de nombre.
 - **Estafas frecuentes:** bancos y entidades falsas, control remoto, préstamos extorsivos y copia de tarjetas por NFC.
 - **Archivos:** instaladores disfrazados o alterados, PDF y páginas con trampas.
-- **Enlaces:** revisa mensajes compartidos sin abrir el enlace.
+- **Mensajes y enlaces:** revisa lo que compartes, tenga enlace o no, sin abrir nada.
+- **Llamadas:** dice qué se sabe de los números que no están en contactos, y silencia o bloquea los que elijas. Android solo le pasa esos números, así que no pide permiso de contactos ni de registro de llamadas.
+- **Sospechosos:** guarda esas llamadas y los mensajes que elijas, solo en el teléfono, y los exporta.
 - **Respaldo** de confianza, memoria e historial.
 
 ## Qué sale del teléfono
@@ -26,7 +28,7 @@ Como en cualquier conexión, esos sitios ven tu dirección IP. El respaldo es un
 ## Límites
 
 Puede dejar pasar malware y puede alertar por apps legítimas. Úsala junto con Play Protect. Sin root no puede ver los datos privados de otras apps,
-las apps duales ni el segundo espacio, y no puede impedir una instalación: avisa justo después.
+las apps duales ni el segundo espacio. No lee los SMS ni WhatsApp por su cuenta: Play Protect bloquea la instalación de apps de fuera de la tienda que lo piden. Y no puede impedir una instalación: avisa justo después.
 
 ## Firma
 

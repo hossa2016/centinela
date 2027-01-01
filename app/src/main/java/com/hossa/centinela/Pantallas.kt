@@ -113,6 +113,7 @@ fun Pantallas(modelo: Modelo) {
                 pantalla == "enlaces" -> PantallaEnlaces(e, modelo, cerrarPantalla)
                 pantalla == "historial" -> PantallaHistorial(e, modelo, cerrarPantalla)
                 pantalla == "revision" -> PantallaRevision(e, modelo, { modelo.abrir(it, null) }, cerrarPantalla)
+                pantalla == "sospechosos" -> PantallaSospechosos(e, modelo, { pantalla = "enlaces" }, cerrarPantalla)
                 pantalla == "ajustes" -> PantallaAjustes(e, modelo, cerrarPantalla)
                 else -> LazyColumn(
                     state = lista,
@@ -125,15 +126,19 @@ fun Pantallas(modelo: Modelo) {
                     if (e.listo) porRevisar(e, { paquete = it }, { ruta = it })
                     if (e.fecha != 0L && !e.analizando) item { Proteccion(e, modelo) { pantalla = "ajustes" } }
                     if (e.fecha != 0L) item { Vigilancia(e, modelo) }
+                    item {
+                        val n = e.sospechosos.count { it.decision == com.hossa.centinela.nucleo.Decision.VISTO && (!it.llamada || it.frenadas > 0) }
+                        Secundario(if (n == 0) "Llamadas y mensajes" else "Llamadas y mensajes ($n)", Modifier.fillMaxWidth()) { pantalla = "sospechosos" }
+                    }
                     item { Secundario("¿Me vigilan?", Modifier.fillMaxWidth()) { pantalla = "revision" } }
                     item {
                         val juntos = LocalDensity.current.fontScale <= 1.3f
                         val historial = if (e.historial.isEmpty()) "Historial" else "Historial (${e.historial.size})"
                         if (juntos) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Secundario("Revisar enlace", Modifier.weight(1f)) { pantalla = "enlaces" }
+                            Secundario("Revisar mensaje", Modifier.weight(1f)) { pantalla = "enlaces" }
                             Secundario(historial, Modifier.weight(1f)) { pantalla = "historial" }
                         } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Secundario("Revisar enlace", Modifier.fillMaxWidth()) { pantalla = "enlaces" }
+                            Secundario("Revisar mensaje", Modifier.fillMaxWidth()) { pantalla = "enlaces" }
                             Secundario(historial, Modifier.fillMaxWidth()) { pantalla = "historial" }
                         }
                     }
@@ -546,19 +551,31 @@ private fun Motivos(hallazgos: List<Hallazgo>, vacio: String) = Tarjeta {
 }
 
 @Composable
-private fun PantallaEnlaces(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoja("Revisar un enlace", volver) {
+private fun PantallaEnlaces(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoja("Revisar un mensaje", volver) {
     val portapapeles = LocalClipboardManager.current
     val ctx = LocalContext.current
     var texto by rememberSaveable { mutableStateOf(e.textoEnlace) }
     LaunchedEffect(e.textoEnlace) { if (e.textoEnlace.isNotEmpty()) texto = e.textoEnlace }
-    Texto("Copia el mensaje completo, no solo el enlace: el texto también da pistas. O compártelo con Centinela desde WhatsApp, Mensajes o el navegador. No se abre.")
+    Texto("Copia el mensaje completo, tenga enlace o no. O compártelo con Centinela desde WhatsApp, Mensajes o el navegador. Ningún enlace se abre.")
     Principal("Pegar y revisar") {
         val t = portapapeles.getText()?.text.orEmpty()
         if (t.isNotBlank()) { texto = t; modelo.revisarEnlaces(t) } else Toast.makeText(ctx, "No hay texto copiado. Copia el mensaje y vuelve", Toast.LENGTH_LONG).show()
     }
     OutlinedTextField(texto, { texto = it }, Modifier.fillMaxWidth(), label = { Text("Mensaje o enlace") }, minLines = 3, maxLines = 8)
     Secundario("Revisar", Modifier.fillMaxWidth(), texto.isNotBlank()) { modelo.revisarEnlaces(texto) }
-    if (e.enlacesRevisados && e.enlaces.isEmpty()) Texto("No encontré ningún enlace en ese texto.")
+    e.mensaje?.let { m ->
+        val enEnlaces = e.enlaces.flatMap { it.informe.hallazgos }.map { it.titulo }.toSet()
+        val propios = m.hallazgos.filterNot { it.titulo in enEnlaces }
+        if (e.enlaces.isEmpty() || propios.isNotEmpty()) Tarjeta(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+            Etiqueta(m.nivel, when (m.nivel) { Nivel.PELIGRO -> "Parece una estafa"; Nivel.REVISAR -> "Desconfía de este mensaje"; Nivel.BAJO -> "No reconocí un engaño" })
+            propios.forEach {
+                Text(it.titulo, Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+                Texto(it.explicacion)
+            }
+            if (m.nivel == Nivel.BAJO) Texto("Puedo equivocarme. Si te piden plata, claves o un código, confirma llamando tú al número de siempre.", Modifier.padding(top = 8.dp))
+        }
+        GuardarMensaje(e.mensajeGuardado, modelo::guardarMensaje)
+    }
     e.enlaces.forEach { a ->
         Tarjeta(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
             Etiqueta(
@@ -583,6 +600,18 @@ private fun PantallaEnlaces(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
                 Texto("Esto envía el enlace completo a URLhaus. No lo uses con enlaces privados.")
             }
         }
+    }
+}
+
+@Composable
+private fun GuardarMensaje(guardado: Boolean, guardar: (String) -> Unit) = Tarjeta {
+    var quien by rememberSaveable { mutableStateOf("") }
+    Subtitulo("Guardar como sospechoso")
+    if (guardado) Texto("Guardado. Está en «Llamadas y mensajes».")
+    else {
+        Texto("Queda una copia en este teléfono. Si pones el número y usas el filtro, también silencio sus llamadas.")
+        OutlinedTextField(quien, { quien = it.take(60) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Quién lo mandó (opcional)") }, singleLine = true)
+        Secundario("Guardar en Sospechosos", Modifier.padding(top = 10.dp)) { guardar(quien) }
     }
 }
 
@@ -651,7 +680,7 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
     }
     Tarjeta {
         Subtitulo("Respaldo")
-        Texto("Guarda en un archivo las apps de confianza, la memoria de cambios y el historial, para recuperarlos si reinstalas. No incluye la clave de abuse.ch. Es un archivo legible: guárdalo donde solo tú lo veas.")
+        Texto("Guarda en un archivo las apps de confianza, la memoria de cambios, el historial y la lista de llamadas y mensajes, para recuperarlos si reinstalas. No incluye la clave de abuse.ch. Es un archivo legible: guárdalo donde solo tú lo veas.")
         Secundario("Guardar respaldo", Modifier.fillMaxWidth().padding(top = 10.dp)) { guardar.launch("centinela-respaldo.json") }
         Secundario("Recuperar respaldo", Modifier.fillMaxWidth().padding(top = 8.dp)) { traer.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
     }

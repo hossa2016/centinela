@@ -9,12 +9,19 @@ import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.hossa.centinela.nucleo.Decision
 import com.hossa.centinela.nucleo.EnlaceRevisado
+import com.hossa.centinela.nucleo.Filtros
+import com.hossa.centinela.nucleo.Informe
 import com.hossa.centinela.nucleo.Nivel
 import com.hossa.centinela.nucleo.Punto
 import com.hossa.centinela.nucleo.ReglasArchivo
 import com.hossa.centinela.nucleo.ReglasEnlace
 import com.hossa.centinela.nucleo.ReglasEntorno
+import com.hossa.centinela.nucleo.ReglasLlamada
+import com.hossa.centinela.nucleo.ReglasMensaje
+import com.hossa.centinela.nucleo.Sospechoso
+import com.hossa.centinela.nucleo.Telefonos
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -84,6 +91,12 @@ data class Estado(
     val respaldo: Analizador.Respaldo? = null,
     val respaldoApps: List<String> = emptyList(),
     val candado: Boolean = false,
+    val filtros: Filtros = Filtros(),
+    val filtroElegido: Boolean = false,
+    val sospechosos: List<Sospechoso> = emptyList(),
+    /** El mensaje completo, aunque no traiga enlaces. */
+    val mensaje: Informe? = null,
+    val mensajeGuardado: Boolean = false,
     /** Resultado de «¿Me vigilan?»; null mientras se revisa. */
     val revision: List<Punto>? = null,
 ) {
@@ -106,6 +119,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
     private var trabajo: Job? = null
 
     init {
+        viewModelScope.launch { analizador.sospechosos.lista.collect { l -> _estado.update { it.copy(sospechosos = l) } } }
         viewModelScope.launch { Vigilante.activo.collect { a -> _estado.update { situacion(it).copy(vigilando = a) } } }
     }
 
@@ -118,6 +132,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
             bateriaLibre = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName),
             vigilancia = Vigilante.activada(ctx), vigilando = Vigilante.activo.value,
             huecoDesde = v.getLong("huecoDesde", 0), huecoHasta = v.getLong("huecoHasta", 0),
+            filtros = analizador.sospechosos.filtros, filtroElegido = Filtro.elegida(ctx), sospechosos = analizador.sospechosos.lista.value,
             candado = Candado.puesto(ctx), conClave = analizador.nube.clave.isNotEmpty(), fechaLista = analizador.lista.fecha,
             fecha = resumen.getLong("fecha", 0), resumenAlto = resumen.getInt("alto", 0), resumenRevisar = resumen.getInt("revisar", 0),
             fechaConArchivos = resumen.getBoolean("archivos", false),
@@ -161,6 +176,59 @@ class Modelo(app: Application) : AndroidViewModel(app) {
     }
 
     fun refrescar() = _estado.update { situacion(it) }
+
+    fun filtrar(f: (Filtros) -> Filtros) {
+        analizador.sospechosos.filtros = f(analizador.sospechosos.filtros)
+        refrescar()
+    }
+
+    private fun lista(bien: String? = null, hacer: Sospechosos.() -> Unit) {
+        viewModelScope.launch {
+            val aviso = withContext(Dispatchers.IO) {
+                try { analizador.sospechosos.hacer(); bien } catch (e: IOException) { "No pude guardarlo. Revisa si queda espacio" }
+            }
+            if (aviso != null) _estado.update { it.copy(aviso = aviso) }
+        }
+    }
+
+    fun decidir(id: String, d: Decision) = lista { cambiar(id) { it.copy(decision = d) } }
+    fun conservar(id: String, si: Boolean) = lista { cambiar(id) { it.copy(conservar = si) } }
+    fun borrarSospechoso(id: String) = lista { borrar(id) }
+    fun vaciarSospechosos() = lista { vaciar() }
+
+    fun bloquear(numero: String) {
+        val id = Telefonos.clave(numero)
+        val ahora = System.currentTimeMillis()
+        val aviso = if (_estado.value.filtros.activo && _estado.value.filtroElegido) "Bloqueado" else "Guardado. Enciende el filtro de llamadas para que funcione"
+        lista(aviso) {
+            val antes = lista.value.firstOrNull { it.llamada && it.id == id }
+            guardar((antes ?: Sospechoso(id, true, id, primera = ahora, ultima = ahora, veces = 0)).copy(decision = Decision.BLOQUEADO))
+        }
+    }
+
+    fun prefijo(escrito: String, poner: Boolean) {
+        val p = Telefonos.prefijo(escrito) ?: return
+        filtrar { it.copy(prefijos = if (poner) it.prefijos + p else it.prefijos - p) }
+    }
+
+    fun guardarMensaje(quien: String) {
+        val e = _estado.value
+        val informe = e.mensaje ?: return
+        val texto = e.textoEnlace.trim().take(4000)
+        val ahora = System.currentTimeMillis()
+        val id = "m:" + java.security.MessageDigest.getInstance("SHA-256").digest("$quien|$texto".toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+        _estado.update { it.copy(mensajeGuardado = true) }
+        lista("Guardado en Sospechosos") {
+            guardar(Sospechoso(id, false, quien.trim().take(60), texto, informe.hallazgos.map { it.titulo }.distinct().take(4), ahora, ahora))
+        }
+    }
+
+    fun exportarSospechosos(destino: Uri) = respaldo("Lista exportada") {
+        val f = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+        val salida = ctx.contentResolver.openOutputStream(destino, "wt") ?: throw IOException("sin acceso")
+        val s = analizador.sospechosos
+        salida.use { it.write(ReglasLlamada.informe(s.lista.value, s.filtros.prefijos) { t -> f.format(t) }.toByteArray()) }
+    }
 
     fun revisarEntorno() {
         _estado.update { it.copy(revision = null) }
@@ -222,6 +290,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
             Permisos: archivos=${e.permisoArchivos} avisos=${e.permisoAvisos} batería libre=${e.bateriaLibre}
             Último análisis: ${f(e.fecha)} con archivos=${e.fechaConArchivos} apps=${e.apps.size} revisados=${e.archivosRevisados} sin leer=${e.sinLeer}+${e.appsSinLeer}
             Lista espía: ${f(e.fechaLista)}, consulta en línea=${e.conClave} ${e.problemaNube.orEmpty()}
+            Filtro de llamadas: encendido=${e.filtros.activo} elegida=${e.filtroElegido} guardados=${e.sospechosos.size}
             Últimos cierres:
         """.trimIndent() + "\n" + salidas
     }
@@ -479,10 +548,10 @@ class Modelo(app: Application) : AndroidViewModel(app) {
     }
 
     fun revisarEnlaces(texto: String) {
-        _estado.update { it.copy(textoEnlace = texto, enlaces = emptyList(), enlacesRevisados = false, notas = emptyMap()) }
+        _estado.update { it.copy(textoEnlace = texto, enlaces = emptyList(), enlacesRevisados = false, notas = emptyMap(), mensaje = null, mensajeGuardado = false) }
         viewModelScope.launch {
-            val r = withContext(Dispatchers.Default) { ReglasEnlace.revisar(texto) }
-            _estado.update { if (it.textoEnlace == texto) it.copy(enlaces = r, enlacesRevisados = true) else it }
+            val r = withContext(Dispatchers.Default) { ReglasEnlace.revisar(texto) to ReglasMensaje.revisar(texto) }
+            _estado.update { if (it.textoEnlace == texto) it.copy(enlaces = r.first, mensaje = r.second, enlacesRevisados = true) else it }
         }
     }
 

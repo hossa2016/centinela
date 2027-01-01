@@ -522,6 +522,14 @@ class Vigilante : Service() {
                 .setContentTitle(titulo).setContentText(texto).setStyle(NotificationCompat.BigTextStyle().bigText(texto))
                 .setOnlyAlertOnce(true).setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).setContentIntent(abrir(c, tipo, valor)).build()
 
+        /** Un aviso por número, sin sonido: el teléfono ya está sonando o pediste que no suene. */
+        fun avisarLlamada(c: Context, titulo: String, texto: String, id: String) {
+            crearCanales(c)
+            notificar(c, "llamada:$id".hashCode(), NotificationCompat.Builder(c, "llamadas").setSmallIcon(R.drawable.ic_aviso).setColor(DORADO)
+                .setContentTitle(titulo).setContentText(texto).setStyle(NotificationCompat.BigTextStyle().bigText(texto))
+                .setAutoCancel(true).setContentIntent(abrir(c, "sospechosos", "")).build())
+        }
+
         // Sin permiso de notificaciones, Android simplemente no la muestra.
         private fun notificar(c: Context, id: Int, n: Notification) = c.getSystemService(NotificationManager::class.java).notify(id, n)
 
@@ -543,6 +551,7 @@ class Vigilante : Service() {
             listOf(
                 NotificationChannel("vigilancia", "Vigilancia activa", NotificationManager.IMPORTANCE_LOW),
                 NotificationChannel("alertas", "Alertas de riesgo", NotificationManager.IMPORTANCE_HIGH),
+                NotificationChannel("llamadas", "Números que no conoces", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null); enableVibration(false) },
             ),
         )
     }

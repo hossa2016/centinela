@@ -123,7 +123,7 @@ object ReglasEnlace {
         "\\bbono de\\b", "\\bpuntos (por vencer|vencen)\\b", "\\btransferencia pendiente\\b", "\\bevite sanciones\\b",
         "\\bvence hoy\\b", "\\bsaldo a favor\\b", "\\bpor (tu|nuestro) aniversario\\b",
     ).map(::Regex)
-    private val GOBIERNO = Regex(
+    internal val GOBIERNO = Regex(
         "\\b(simit|dian|fotomultas?|foto multas?|comparendos?|multas? de transito|infraccion(es)? de transito|sisben|" +
             "prosperidad social|renta ciudadana|mi casa ya|familias en accion|ingreso solidario|fiscalia|colpensiones|runt)\\b",
     )
@@ -132,7 +132,7 @@ object ReglasEnlace {
             "coordinadora|netflix|claro|movistar|tigo|falabella|mercado ?libre|mercado ?pago|paypal|whatsapp)\\b",
     )
     /** Habla de algo tuyo: así se distingue «su cuenta fue bloqueada» de «págame por Nequi». */
-    private val TUYO = Regex(
+    internal val TUYO = Regex(
         "\\b(su|tu|sus|tus)\\s+([a-z]+\\s+){0,2}(cuentas?|facturas?|claves?|pedido|saldo|compra|linea|servicio|tarjetas?|datos|pagos?|" +
             "paquete|envio|dinero|plata|usuario|perfil|suscripcion|afiliacion|whatsapp|token|cupo|credito|identidad|ingreso)\\b",
     )
@@ -143,13 +143,13 @@ object ReglasEnlace {
     private val ENVIO = Regex(
         "\\b(paquete|envio|pedido|encomienda)\\b.{0,60}\\b(retenido|detenido|aduana|en espera|no pudo ser entregado|direccion incorrecta)\\b",
     )
-    private val TRABAJO = Regex("\\b(gana|ganas|ganar)\\b.{0,20}\\d.{0,25}\\b(diarios?|al dia|por dia)\\b|\\bdando (me gusta|like)|" +
+    internal val TRABAJO = Regex("\\b(gana|ganas|ganar)\\b.{0,20}\\d.{0,25}\\b(diarios?|al dia|por dia)\\b|\\bdando (me gusta|like)|" +
             "\\bhoja de vida\\b.{0,30}\\baprobada|\\d.{0,12}\\bpor hora\\b.{0,40}\\b(telegram|whatsapp|escrib)")
-    private val REGALO = Regex(
+    internal val REGALO = Regex(
         "\\bregal(a|an|amos|ando)\\b.{0,30}\\b(bonos?|mercados?|tarjetas?|tiquetes?|celulares?|dinero)\\b|\\bcompart(e|a)lo con \\d+|" +
             "\\bcredito\\b.{0,15}\\b(pre)?aprobado\\b",
     )
-    private val FAMILIAR = Regex(
+    internal val FAMILIAR = Regex(
         "\\b(numero nuevo|nuevo numero|cambie de numero|se me (dano|perdio|cayo) el (celular|telefono))\\b",
     )
     private const val ETIQUETA = "[a-z0-9áéíóúñìа-яіѕјӏı-]"

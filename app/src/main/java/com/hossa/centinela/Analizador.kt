@@ -38,6 +38,7 @@ class Analizador private constructor(ctx: Context) {
     val nube = Nube(ctx)
     val historial = Historial(ctx)
     val lista = ListaEspias(ctx)
+    val sospechosos = Sospechosos(ctx)
     private val confianza = ctx.getSharedPreferences("confianza", Context.MODE_PRIVATE)
     private val memoria = ctx.getSharedPreferences("memoria", Context.MODE_PRIVATE)
     @Volatile private var cargada: Conocidas? = null
@@ -145,11 +146,11 @@ class Analizador private constructor(ctx: Context) {
     fun exportar(): String {
         fun mapa(p: android.content.SharedPreferences) = JSONObject(p.all.filterValues { it is String })
         return JSONObject().put("centinela", 1).put("confianza", mapa(confianza)).put("memoria", mapa(memoria))
-            .put("historial", historial.exportar()).toString(1)
+            .put("historial", historial.exportar()).put("sospechosos", sospechosos.exportar()).toString(1)
     }
 
     /** Un respaldo ya comprobado, listo para que el usuario vea qué trae antes de aceptarlo. */
-    class Respaldo(val confianza: Map<String, String>, val memoria: Map<String, String>, val historial: JSONArray)
+    class Respaldo(val confianza: Map<String, String>, val memoria: Map<String, String>, val historial: JSONArray, val sospechosos: JSONObject?)
 
     /** Lanza JSONException si el archivo no es un respaldo de Centinela. No cambia nada. */
     fun leerRespaldo(texto: String): Respaldo {
@@ -160,7 +161,9 @@ class Analizador private constructor(ctx: Context) {
         }
         val h = j.getJSONArray("historial")
         historial.comprobar(h)
-        return Respaldo(mapa(j.getJSONObject("confianza")), mapa(j.getJSONObject("memoria")), h)
+        // Los respaldos de antes de la 0.7 no lo traen.
+        val s = if (j.has("sospechosos")) j.getJSONObject("sospechosos").also(sospechosos::comprobar) else null
+        return Respaldo(mapa(j.getJSONObject("confianza")), mapa(j.getJSONObject("memoria")), h, s)
     }
 
     /** Devuelve los nombres de las apps a las que no les devolvió la confianza por salir hoy con riesgo alto. */
@@ -172,6 +175,7 @@ class Analizador private constructor(ctx: Context) {
             if (a != null && a.informe.nivel == Nivel.PELIGRO) { dudosas += a.ficha.nombre; false } else true
         }
         historial.importar(r.historial)
+        r.sospechosos?.let(sospechosos::importar)
         confianza.edit().apply { buenas.forEach { (k, v) -> putString(k, v) } }.apply()
         memoria.edit().apply { r.memoria.forEach { (k, v) -> putString(k, v) } }.apply()
         return dudosas

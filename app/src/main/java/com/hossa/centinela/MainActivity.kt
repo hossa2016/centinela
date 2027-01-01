@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
         when (u.fragment) {
             "paquete" -> modelo.abrir(u.schemeSpecificPart, null)
             "ruta" -> modelo.abrir(null, u.schemeSpecificPart)
-            "historial", "revision" -> modelo.abrirPantalla(u.fragment.orEmpty())
+            "historial", "revision", "sospechosos" -> modelo.abrirPantalla(u.fragment.orEmpty())
         }
     }
 

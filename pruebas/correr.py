@@ -96,6 +96,42 @@ espera("bloqueo quitado", lambda: "Apagado. Actívalo" in pantalla(), 20); tocar
 sh("locksettings clear --old 1234")
 espera("servicio sigue activo", servicio, 30)
 
+# Llamadas: se elige el filtro con el diálogo de Android, como lo haría una persona.
+def suena(): return bool(re.search(r"mCallState=1", sh("dumpsys telephony.registry")))
+def llama(n): print("llama", n, adb("emu", "gsm", "call", n).strip(), flush=True)
+def cuelga(n): adb("emu", "gsm", "cancel", n); time.sleep(4)
+abre(); arriba(); tocar(r'text="Llamadas y mensajes[^"]*"'); time.sleep(2); foto("050-llamadas-apagado")
+tocar(r'checkable="true"', bajar=False); time.sleep(4); foto("051-elegir-filtro")
+tocar(r'text="Centinela"', bajar=False); time.sleep(1); tocar(r'(?i)text="Set as default"', bajar=False)
+espera("filtro activo", lambda: "Activo. Te digo" in pantalla(), 20); foto("052-filtro-activo")
+llama("3001234567"); espera("avisa del desconocido", lambda: "No está en tus contactos: 300 123 4567" in avisos(), 20)
+espera("el desconocido suena", suena, 10); time.sleep(1); foto("053-llamada"); cuelga("3001234567")
+# Un contacto no pasa por Centinela.
+sh("content insert --uri content://com.android.contacts/raw_contacts --bind account_type:n: --bind account_name:n:")
+rid = re.findall(r"_id=(\d+)", sh("content query --uri content://com.android.contacts/raw_contacts --projection _id"))[-1]
+sh(f"content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:{rid} --bind mimetype:s:vnd.android.cursor.item/name --bind data1:s:Ana")
+sh(f"content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:{rid} --bind mimetype:s:vnd.android.cursor.item/phone_v2 --bind data1:s:3017654321")
+llama("3017654321"); espera("el contacto suena", suena, 15); time.sleep(5)
+if "301 765 4321" in avisos(): fallos.append("Centinela vio la llamada de un contacto")
+cuelga("3017654321")
+abre(); arriba(); tocar('text="Bloquear"'); time.sleep(2); foto("054-bloqueado")
+llama("3001234567"); espera("aviso de bloqueo", lambda: "Bloqueé a 300 123 4567" in avisos(), 20)
+if suena(): fallos.append("la llamada bloqueada siguió sonando")
+cuelga("3001234567")
+arriba(); tocar(r'text="Del exterior"'); time.sleep(2)
+llama("+584121234567"); espera("aviso de llamada silenciada", lambda: "Silencié a +584121234567" in avisos(), 20)
+print("silencio:", [l.strip()[:160] for l in sh("dumpsys telecom").splitlines() if re.search("silen|SKIP_RINGING", l, re.I)][-6:])
+foto("055-silenciada"); cuelga("+584121234567")
+abre(); arriba(); espera("queda en la lista", lambda: "Silenciadas (1)" in pantalla() or tocar('text="Silenciadas .1."'), 40); foto("056-lista")
+tocar('content-desc="Volver"', bajar=False)
+# Un mensaje sin enlace, guardado como sospechoso.
+sh(f"am start -n {P}/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Mama\\ cambie\\ de\\ numero\\ me\\ puedes\\ transferir\\ 200\\ mil'")
+espera("estafa sin enlace", lambda: "Parece una estafa" in pantalla(), 20); foto("057-mensaje")
+tocar('text="Guardar en Sospechosos"'); time.sleep(2); tocar('content-desc="Volver"', bajar=False); time.sleep(1)
+arriba(); tocar(r'text="Llamadas y mensajes[^"]*"'); time.sleep(2); tocar(r'text="Mensajes guardados[^"]*"'); foto("058-guardado")
+sh(f"am force-stop {P}"); abre(); arriba(); tocar(r'text="Llamadas y mensajes .2."'); time.sleep(1); tocar('content-desc="Volver"', bajar=False)
+abre(); espera("servicio sigue tras las llamadas", servicio, 30)
+
 # Un APK disfrazado de foto y con marca falsa de cifrado, que ZipFile se niega a abrir.
 b = bytearray(open("falsa.apk", "rb").read()); i = 0
 while (i := b.find(b"PK\x01\x02", i)) >= 0: b[i + 8] |= 1; i += 4
