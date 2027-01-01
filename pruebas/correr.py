@@ -153,7 +153,15 @@ abre(); arriba(); espera("el inicio muestra las alertas nuevas", lambda: "alerta
 tocar(r'text="Analizar (de nuevo|con archivos)"'); time.sleep(1); foto("06-analizando")
 espera("análisis completo", lambda: "Para revisar (" in pantalla(), 180); arriba(); foto("07-resultado")
 sh("input swipe 500 1900 500 700 400"); time.sleep(2); foto("08-resultado-abajo")
-arriba(); tocar('text="Analizar de nuevo"'); tocar('text="Cancelar"', bajar=False)
+# El análisis puede acabar antes de alcanzar a tocar «Cancelar»: se repite, y si nunca se logra es un fallo.
+cancelado = False
+for _ in range(6):
+    arriba(); tocar('text="Analizar de nuevo"')
+    m = re.search(r'text="Cancelar"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', pantalla())
+    if m:
+        a, b, c, d = map(int, m.groups()); sh(f"input tap {(a+c)//2} {(b+d)//2}"); time.sleep(2)
+        if "Análisis cancelado" in pantalla() or "Cancelar" not in pantalla(): cancelado = True; break
+if not cancelado: fallos.append("no se pudo cancelar el análisis")
 espera("cancelar conserva lo anterior", lambda: "Analizar de nuevo" in pantalla(), 30)
 
 # Otra app no puede abrir fichas dentro de Centinela.
