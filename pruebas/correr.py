@@ -132,6 +132,26 @@ arriba(); tocar(r'text="Llamadas y mensajes[^"]*"'); time.sleep(2); tocar(r'text
 sh(f"am force-stop {P}"); abre(); arriba(); tocar(r'text="Llamadas y mensajes .2."'); time.sleep(1); tocar('content-desc="Volver"', bajar=False)
 abre(); espera("servicio sigue tras las llamadas", servicio, 30)
 
+# «Ya caí, ¿qué hago?»
+abre(); arriba(); tocar('text="Ya caí, ¿qué hago\\?"'); time.sleep(2); foto("060-ayuda")
+tocar('text="Me están extorsionando"'); espera("pasos de extorsión", lambda: "Marcar 165" in pantalla(), 10); foto("061-extorsion")
+sh("input keyevent 4"); time.sleep(1); espera("atrás vuelve a los casos", lambda: "Di un código de WhatsApp" in pantalla(), 10)
+tocar('content-desc="Volver"', bajar=False)
+# Aviso de versión nueva, con una inventada.
+sh(f"am force-stop {P}"); D2 = f"/data/data/{P}/shared_prefs/version.xml"
+sh(f"""echo '<map><string name="publicada">codigo=999
+version=9.9.9
+cambios=Prueba</string><long name="intento" value="'$(date +%s)'000" /></map>' > {D2}; chown $(stat -c %u:%g /data/data/{P}) {D2}; restorecon {D2}""")
+abre(); arriba(); espera("avisa de versión nueva", lambda: "versión nueva: 9.9.9" in pantalla(), 15); foto("062-version-nueva")
+sh(f"am force-stop {P}; rm {D2}"); abre()
+# Los avisos no salen en la pantalla bloqueada.
+v = sh("dumpsys notification --noredact"); mias = [b for b in v.split("NotificationRecord(")[1:] if f"pkg={P} " in b[:200]]
+print("avisos:", len(mias), "secretos:", sum("vis=SECRET" in b for b in mias))
+if not mias or any("vis=SECRET" not in b for b in mias): fallos.append("hay avisos visibles con el teléfono bloqueado")
+# Un PDF preparado para atascar la revisión: lo que llega después se tiene que seguir revisando.
+open("trampa.pdf", "w").write("%PDF-1.4\n" + "stream endstream " * 480000)
+adb("push", "trampa.pdf", "/sdcard/Download/trampa.pdf")
+
 # Un APK disfrazado de foto y con marca falsa de cifrado, que ZipFile se niega a abrir.
 b = bytearray(open("falsa.apk", "rb").read()); i = 0
 while (i := b.find(b"PK\x01\x02", i)) >= 0: b[i + 8] |= 1; i += 4
@@ -160,7 +180,7 @@ for _ in range(6):
     m = re.search(r'text="Cancelar"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', pantalla())
     if m:
         a, b, c, d = map(int, m.groups()); sh(f"input tap {(a+c)//2} {(b+d)//2}"); time.sleep(2)
-        if "Análisis cancelado" in pantalla() or "Cancelar" not in pantalla(): cancelado = True; break
+        if (x := pantalla()) and "Cancelar" not in x: cancelado = True; break
 if not cancelado: fallos.append("no se pudo cancelar el análisis")
 espera("cancelar conserva lo anterior", lambda: "Analizar de nuevo" in pantalla(), 30)
 

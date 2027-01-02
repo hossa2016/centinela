@@ -6,6 +6,7 @@ import java.io.RandomAccessFile
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 import java.util.zip.ZipException
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 enum class Tipo(val texto: String) {
@@ -20,6 +21,12 @@ object ReglasArchivo {
     private const val LIMITE = 8 * 1024 * 1024
     // Archivo de prueba estándar e inofensivo que usan todos los antivirus. Va partido a propósito.
     val EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}" + "\$EICAR-STANDARD-ANTIVIRUS" + "-TEST-FILE!\$H+H*"
+
+    private const val PLAZO = 20_000L
+    private const val TOPE_ABIERTO = 300_000_000L
+    private val INCOMPLETO = Hallazgo(
+        "No lo revisé completo", "Es demasiado grande o tarda demasiado en abrirse. Lo que alcancé a mirar no mostró nada raro.", 10, ciego = true,
+    )
 
     private val MEDIOS = setOf(
         "jpg", "jpeg", "jfif", "png", "gif", "webp", "avif", "heic", "heif", "bmp", "svg", "mp4", "m4v", "3gp", "mkv", "mov",
@@ -148,6 +155,7 @@ object ReglasArchivo {
     private fun pdf(crudo: String, h: MutableList<Hallazgo>) {
         // Dentro de stream…endstream hay fotos y fuentes: ahí cualquier texto aparece por azar.
         val t = StringBuilder()
+        var inflado = 0
         var i = 0
         while (i < crudo.length) {
             val a = crudo.indexOf("stream", i)
@@ -157,7 +165,9 @@ object ReglasArchivo {
             // Sin cierre no es un bloque de datos: puede ser un truco para que se deje de leer.
             if (b < 0) { t.append(crudo, a, crudo.length); break }
             // Algunos PDF guardan sus instrucciones comprimidas en bloques ObjStm.
-            if (crudo.lastIndexOf("/ObjStm", a).let { it >= 0 && a - it < 300 }) t.append(inflar(crudo.substring(a + 6, b)))
+            // Se busca solo un poco hacia atrás: hacerlo hasta el principio permitía atascar la revisión con un PDF preparado.
+            val inicio = maxOf(i, a - 300)
+            if (inflado < 16_000_000 && crudo.substring(inicio, a).contains("/ObjStm")) inflar(crudo.substring(a + 6, b)).let { inflado += it.length; t.append(it) }
             i = b + 9
         }
         // PDF permite escribir /JavaScript como /J#61vaScript.
@@ -201,9 +211,18 @@ object ReglasArchivo {
     private fun dentro(f: File): Hallazgo? {
         var leido = 0L
         val b = ByteArray(32 * 1024)
+        val hasta = System.currentTimeMillis() + PLAZO
+        // Todo lo que se descomprime cuenta, aunque no interese: un archivo de pocos KB puede abrirse en gigas.
+        fun agotado(): Hallazgo? = when {
+            leido > 50_000_000L && leido > f.length() * 200 -> Hallazgo(
+                "Comprimido anormal", "Pesa poco, pero al abrirse se vuelve gigantesco. Se usa para bloquear a los programas que lo revisan. No lo abras.", 40,
+            )
+            leido > TOPE_ABIERTO || System.currentTimeMillis() > hasta -> INCOMPLETO
+            else -> null
+        }
         try {
             ZipInputStream(f.inputStream().buffered()).use { z ->
-                repeat(300) {
+                repeat(3000) {
                     val e = z.nextEntry ?: return null
                     if (e.isDirectory) return@repeat
                     val nombre = Textos.visible(e.name.substringAfterLast('/'), 60)
@@ -217,10 +236,11 @@ object ReglasArchivo {
                     if (n == 4 && cabeza[0] == 0x50.toByte() && cabeza[1] == 0x4B.toByte() && cabeza[2] == 3.toByte() && ext !in INSTALADORES) {
                         // Un ZIP dentro de otro: se buscan sus nombres tal como aparecen escritos en las cabeceras.
                         val junto = StringBuilder(String(cabeza, Charsets.ISO_8859_1))
-                        while (leido < 60_000_000L) {
+                        while (true) {
                             val r = z.read(b)
                             if (r < 0) break
                             leido += r
+                            agotado()?.let { return it }
                             junto.append(String(b, 0, r, Charsets.ISO_8859_1))
                             if ("AndroidManifest.xml" in junto && ext != "aar") return Hallazgo(
                                 "Trae una app escondida", "Adentro viene «$nombre», que en realidad es un instalador de Android. No lo abras.", if (ext == "zip") 40 else 60,
@@ -231,8 +251,14 @@ object ReglasArchivo {
                             if (junto.length > 64_000) junto.delete(0, junto.length - 200)
                         }
                     }
-                    if (leido >= 60_000_000L) return null
+                    while (true) {
+                        val r = z.read(b)
+                        if (r < 0) break
+                        leido += r
+                        agotado()?.let { return it }
+                    }
                 }
+                if (z.nextEntry != null) return INCOMPLETO
             }
         } catch (e: ZipException) {
             return null
@@ -240,6 +266,35 @@ object ReglasArchivo {
             return null
         }
         return null
+    }
+
+    /** ¿Un instalador de Android trae otro guardado entre sus archivos? Mira las cabeceras y abre solo lo que parece un comprimido. */
+    fun instaladorDentro(apk: File): Boolean = try {
+        ZipFile(apk).use { z ->
+            val hasta = System.currentTimeMillis() + PLAZO
+            val b = ByteArray(32 * 1024)
+            var leido = 0L
+            fun trae(e: java.util.zip.ZipEntry): Boolean = z.getInputStream(e).use { s ->
+                var n = s.read(b)
+                if (n < 4 || b[0] != 0x50.toByte() || b[1] != 0x4B.toByte() || b[2] != 3.toByte()) return false
+                val junto = StringBuilder()
+                while (n >= 0) {
+                    junto.append(String(b, 0, n, Charsets.ISO_8859_1))
+                    if ("AndroidManifest.xml" in junto) return true
+                    if (junto.length > 64_000) junto.delete(0, junto.length - 200)
+                    leido += n
+                    if (leido > TOPE_ABIERTO || System.currentTimeMillis() > hasta) return false
+                    n = s.read(b)
+                }
+                false
+            }
+            z.entries().asSequence().take(20_000).any { !it.isDirectory && it.size > 2000 && System.currentTimeMillis() < hasta &&
+                (it.name.startsWith("assets/") || it.name.startsWith("res/raw/") || '/' !in it.name) && trae(it) }
+        }
+    } catch (e: IOException) {
+        false
+    } catch (e: IllegalArgumentException) {
+        false
     }
 
     private fun html(t: String, ext: String, h: MutableList<Hallazgo>) {

@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.storage.StorageManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
+import com.hossa.centinela.nucleo.Cambios
 import com.hossa.centinela.nucleo.FichaApp
 import com.hossa.centinela.nucleo.ReglasArchivo
 import com.hossa.centinela.nucleo.Textos
@@ -42,10 +43,21 @@ class Lector(private val ctx: Context) {
     }
 
     /** Apps que pueden crear una VPN. */
-    fun esVpn(paquete: String): Boolean = try {
-        pm.getPackageInfo(paquete, PackageManager.GET_SERVICES).services.orEmpty().any { it.permission == "android.permission.BIND_VPN_SERVICE" }
-    } catch (e: PackageManager.NameNotFoundException) {
-        false
+    fun appsVpn(): List<String> = pm.queryIntentServices(android.content.Intent("android.net.VpnService"), 0)
+        .map { it.serviceInfo.packageName }.distinct().filter { it != ctx.packageName }
+
+    /** Foto muy barata de lo que cada app tuya tiene concedido, para notar si cambia sin revisarlas todas. */
+    fun permisosDeTodas(): Map<String, String> {
+        val conIcono = pm.queryIntentActivities(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER), 0)
+            .map { it.activityInfo.packageName }.toSet()
+        return pm.getInstalledPackages(PackageManager.GET_PERMISSIONS).filter {
+            it.packageName != ctx.packageName && (it.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM == 0
+        }.associate { i ->
+            val dados = i.requestedPermissions.orEmpty().filterIndexed { n, p ->
+                p in Cambios.INTIMOS && (i.requestedPermissionsFlags?.getOrNull(n) ?: 0) and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0
+            }
+            i.packageName to dados.map { it.substringAfterLast('.') }.sorted().joinToString(",") + if (i.packageName in conIcono) "" else ";oculta"
+        }
     }
 
     fun instalada(paquete: String): Boolean = try {
@@ -110,6 +122,7 @@ class Lector(private val ctx: Context) {
             concedidos = concedidos.toSet(),
             declaraAccesibilidad = servicio("BIND_ACCESSIBILITY_SERVICE"),
             declaraNotificaciones = servicio("BIND_NOTIFICATION_LISTENER_SERVICE"),
+            declaraVpn = servicio("BIND_VPN_SERVICE"),
             emulaTarjeta = servicio("BIND_NFC_SERVICE"),
             declaraAdministrador = info.receivers.orEmpty().any { it.permission == "android.permission.BIND_DEVICE_ADMIN" },
             actualizada = info.lastUpdateTime,

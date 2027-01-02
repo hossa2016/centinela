@@ -73,11 +73,21 @@ fun AjusteCandado(e: Estado, modelo: Modelo) = Tarjeta {
     Texto("Quien sepa el PIN del teléfono también podrá entrar, y Android deja desinstalar Centinela sin pasar por aquí.", Modifier.padding(top = 8.dp))
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun PantallaRevision(e: Estado, modelo: Modelo, verApp: (String) -> Unit, volver: () -> Unit) = Hoja("¿Me vigilan?", volver) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { modelo.revisarEntorno() }
     val puntos = e.revision
+    Tarjeta {
+        Subtitulo("¿Crees que es alguien cercano?")
+        Texto("No borres ni cambies nada todavía: esa persona puede darse cuenta y perderías las pruebas. Toma capturas y pide ayuda desde otro teléfono. Centinela se ve en tu lista de apps, así que quien tome tu celular sabrá que la usas.")
+        Texto("En peligro: 123. Orientación a mujeres que viven violencia: 155, gratis, las 24 horas.", Modifier.padding(top = 6.dp))
+        androidx.compose.foundation.layout.FlowRow {
+            Enlace("Marcar 123") { abrir(ctx, Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "123", null))) }
+            Enlace("Marcar 155") { abrir(ctx, Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "155", null))) }
+        }
+    }
     Tarjeta(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
         val graves = puntos.orEmpty().count { it.nivel == Nivel.PELIGRO }
         val medios = puntos.orEmpty().count { it.nivel == Nivel.REVISAR }
@@ -89,7 +99,7 @@ fun PantallaRevision(e: Estado, modelo: Modelo, verApp: (String) -> Unit, volver
         }
         if (puntos != null) Texto(
             when {
-                graves > 0 -> "Antes de tocar nada, lee «Si sospechas de alguien cercano», al final."
+                graves > 0 -> "Antes de tocar nada, lee el aviso de arriba."
                 medios > 0 -> "No quiere decir que te espíen. Mira si reconoces cada una y si la pusiste tú."
                 else -> "Revisé apps, teclados, certificados, VPN y ajustes. No descarta un espionaje muy avanzado ni tus cuentas: sigue con los pasos de abajo."
             },
@@ -112,9 +122,8 @@ fun PantallaRevision(e: Estado, modelo: Modelo, verApp: (String) -> Unit, volver
     }
 
     Titulo("Lo que tienes que mirar tú", "Centinela no puede ver tus cuentas. Son la forma más común de vigilar a alguien.")
-    Guia("WhatsApp", "Abre el menú y entra a «Dispositivos vinculados». Cierra las sesiones que no sean tuyas.", "Abrir WhatsApp") {
-        val i = ctx.packageManager.getLaunchIntentForPackage("com.whatsapp") ?: ctx.packageManager.getLaunchIntentForPackage("com.whatsapp.w4b")
-        if (i != null) abrir(ctx, i) else Toast.makeText(ctx, "No encontré WhatsApp", Toast.LENGTH_LONG).show()
+    Guia("WhatsApp", "Abre el menú y entra a «Dispositivos vinculados». Si ves una sesión que no es tuya, tómale una captura antes de cerrarla.", "Abrir WhatsApp") {
+        abrirWhatsApp(ctx)
     }
     Guia("Cuenta de Google", "Mira qué dispositivos tienen tu cuenta y si el teléfono y el correo de recuperación son tuyos.", "Revisar mi cuenta") {
         abrir(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://myaccount.google.com/security-checkup")))
@@ -124,10 +133,6 @@ fun PantallaRevision(e: Estado, modelo: Modelo, verApp: (String) -> Unit, volver
     }
     Guia("Desvío de llamadas", "Abro el teléfono con *#21# ya marcado y tú decides si llamas. Dice si tus llamadas se desvían; que vayan al buzón de voz es normal.", "Marcar *#21#") {
         abrir(ctx, Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "*#21#", null)))
-    }
-    Tarjeta {
-        Subtitulo("Si sospechas de alguien cercano")
-        Texto("No borres ni cambies nada todavía: esa persona puede darse cuenta y perderías las pruebas. Toma capturas y pide ayuda desde otro teléfono. Si estás en peligro, llama a la línea de emergencias.")
     }
 }
 

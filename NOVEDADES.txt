@@ -1,0 +1,1 @@
+Detecta más estafas e instaladores trampa, corrige el bloqueo por prefijo y trae «Ya caí, ¿qué hago?».

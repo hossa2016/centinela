@@ -36,11 +36,12 @@ class Filtro : CallScreeningService() {
             hecho = true
             // Primero se contesta a Android; guardar y avisar viene después y no retrasa el timbre.
             if (filtros.activo) cola.execute {
+                // Aunque la memoria esté llena y no se pueda anotar, tienes que enterarte de la llamada.
+                try { s.anotar(id, accion, motivo, ahora) } catch (e: java.io.IOException) { Log.w("Centinela", "No se pudo anotar la llamada", e) }
                 try {
-                    s.anotar(id, accion, motivo, ahora)
                     avisar(id, accion, motivo, s.lista.value.firstOrNull { it.llamada && it.id == id }?.veces ?: 1)
                 } catch (e: Exception) {
-                    Log.w("Centinela", "No se pudo anotar la llamada", e)
+                    Log.w("Centinela", "No se pudo avisar de la llamada", e)
                 }
             }
         } catch (e: Exception) {

@@ -4,12 +4,15 @@ package com.hossa.centinela.nucleo
 data class AppEntorno(
     val paquete: String, val nombre: String, val deFabrica: Boolean, val deTienda: Boolean, val confiable: Boolean,
     val accesos: List<String> = emptyList(),
+    val sinIcono: Boolean = false,
 )
 
 /** Todo lo que Android deja saber sobre quién podría estar mirando. */
 data class Entorno(
     val espias: List<AppEntorno> = emptyList(),
     val control: List<AppEntorno> = emptyList(),
+    /** Apps que no controlan el teléfono, pero juntan acceso a lo íntimo; en accesos va cada cosa. */
+    val intimas: List<AppEntorno> = emptyList(),
     val duenos: List<AppEntorno> = emptyList(),
     val teclados: List<AppEntorno> = emptyList(),
     val tecladoActivo: String = "",
@@ -18,12 +21,16 @@ data class Entorno(
     val vpnActiva: Boolean = false,
     val appsVpn: List<String> = emptyList(),
     val certificados: List<String> = emptyList(),
+    /** Huella de cada certificado, en el mismo orden: dos pueden llamarse igual. */
+    val huellas: List<String> = emptyList(),
     val proxy: String? = null,
     val dns: String? = null,
     val depuracion: Boolean = false,
     val bloqueoPantalla: Boolean = true,
     /** Como lo da Android: «2026-11-01». */
     val parche: String = "",
+    /** Lecturas que fallaron. Lo que no se pudo leer no es lo mismo que «no hay». */
+    val fallidas: Set<String> = emptySet(),
 )
 
 /** A qué pantalla del teléfono lleva el botón de cada punto. */
@@ -36,7 +43,7 @@ object ReglasEntorno {
     fun revisar(e: Entorno, hoy: String): List<Punto> = buildList {
         e.espias.forEach {
             add(Punto(Nivel.PELIGRO, "App de espionaje conocida: ${it.nombre}",
-                "Está en una lista pública de apps que sirven para vigilar a otra persona. Antes de quitarla, lee el aviso del final.", Ajuste.APP, it.paquete))
+                "Está en una lista pública de apps que sirven para vigilar a otra persona. Antes de quitarla, lee el aviso de arriba.", Ajuste.APP, it.paquete))
         }
         e.duenos.forEach {
             add(Punto(Nivel.PELIGRO, "Otra app administra todo el teléfono: ${it.nombre}",
@@ -55,10 +62,18 @@ object ReglasEntorno {
             val que = it.accesos.joinToString(", ") { a ->
                 when (a) { "accesibilidad" -> "ver y manejar tu pantalla"; "notificaciones" -> "leer tus notificaciones"; else -> "administrar el teléfono" }
             }
-            add(Punto(if (it.confiable) Nivel.BAJO else Nivel.REVISAR, it.nombre,
+            // Dos controles a la vez en una app de fuera de tienda no es una duda: es lo que hace un troyano o un espía.
+            add(Punto(if (it.confiable) Nivel.BAJO else if (!it.deTienda && (it.accesos.size >= 2 || it.sinIcono)) Nivel.PELIGRO else Nivel.REVISAR, it.nombre,
                 "Puede $que." + if (it.confiable) " Dijiste que confías en ella." else " Si no la reconoces o no usas esa función, quítale el permiso.",
                 if ("accesibilidad" in it.accesos) Ajuste.ACCESIBILIDAD else Ajuste.APP, it.paquete))
         }
+        e.intimas.forEach {
+            add(Punto(if (it.sinIcono && !it.deTienda) Nivel.PELIGRO else Nivel.REVISAR, "Tiene acceso propio de una app espía: ${it.nombre}",
+                "Puede ${it.accesos.joinToString(", ")}." + (if (it.sinIcono) " Además, no muestra su ícono." else "") +
+                    " Si la reconoces y la usas, márcala de confianza. Si no, lee primero el aviso de arriba.", Ajuste.APP, it.paquete))
+        }
+        if (e.fallidas.isNotEmpty()) add(Punto(Nivel.REVISAR, "No pude revisar todo",
+            "El teléfono no me dejó leer: ${e.fallidas.sorted().joinToString(", ")}. Toca «Revisar otra vez».", Ajuste.NINGUNO))
         e.teclados.filterNot { it.deFabrica }.forEach {
             val activo = it.paquete == e.tecladoActivo
             add(Punto(
@@ -105,8 +120,8 @@ object ReglasEntorno {
         e.teclados.filterNot { it.deFabrica }.forEach {
             put("teclado|${it.paquete}", "Teclado nuevo: ${it.nombre}" to "Un teclado puede ver todo lo que escribes, incluidas tus claves. Si no lo activaste tú, quítalo.")
         }
-        e.certificados.forEach {
-            put("certificado|$it", "Certificado nuevo en el teléfono" to "Alguien añadió «$it», que permite leer conexiones cifradas. Si no fuiste tú, quítalo.")
+        e.certificados.forEachIndexed { n, it ->
+            put("certificado|${e.huellas.getOrNull(n)?.let { h -> "$h|" }.orEmpty()}$it", "Certificado nuevo en el teléfono" to "Alguien añadió «$it», que permite leer conexiones cifradas. Si no fuiste tú, quítalo.")
         }
         e.duenos.forEach { put("dueno|${it.paquete}", "Una app administra todo el teléfono" to "${it.nombre} tiene ahora el control más alto que existe. En un celular personal no es normal.") }
         if (e.vpnActiva) put("vpn|${e.appsVpn.sorted().joinToString(",")}", "Se encendió una VPN" to "Todo tu internet pasa ahora por ella. Está bien si la encendiste tú. No volveré a avisarte mientras tengas las mismas apps de VPN.")
@@ -119,10 +134,16 @@ object ReglasEntorno {
     }
 
     /** Lo nuevo desde la última vez. */
-    fun nuevas(antes: Set<String>, hoy: Map<String, Pair<String, String>>) = hoy.filterKeys { it !in antes }
+    fun nuevas(antes: Set<String>, hoy: Map<String, Pair<String, String>>) = hoy.filterKeys {
+        // Antes de la 0.8 los certificados se recordaban solo por el nombre.
+        it !in antes && !(it.startsWith("certificado|") && "certificado|" + it.substringAfterLast('|') in antes)
+    }
 
     /** Qué recordar: las VPN ya avisadas se guardan aunque estén apagadas, para no molestar cada vez que se encienden. */
-    fun recordar(antes: Set<String>, hoy: Set<String>) = hoy + antes.filter { it.startsWith("vpn|") }
+    fun recordar(antes: Set<String>, hoy: Set<String>, fallidas: Set<String> = emptySet()): Set<String> {
+        val prefijos = fallidas.mapNotNull { mapOf("teclados" to "teclado|", "certificados" to "certificado|", "proxy" to "proxy|", "administrador general" to "dueno|", "app de SMS" to "predeterminada|", "app de llamadas" to "predeterminada|")[it] } + "vpn|"
+        return hoy + antes.filter { a -> prefijos.any { a.startsWith(it) } }
+    }
 
     private fun lista(l: List<String>) = l.take(4).joinToString(", ") { Textos.visible(it, 50) } + if (l.size > 4) " y ${l.size - 4} más" else ""
 

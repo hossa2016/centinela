@@ -141,7 +141,7 @@ class Vigilante : Service() {
             contentResolver.registerContentObserver(Settings.Secure.getUriFor(it), false, permisos)
         }
         listOf(
-            Settings.Secure.getUriFor(Settings.Secure.ENABLED_INPUT_METHODS), Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
+            Settings.Secure.getUriFor(Settings.Secure.ENABLED_INPUT_METHODS),
             Settings.Global.getUriFor(Settings.Global.ADB_ENABLED),
         ).forEach { contentResolver.registerContentObserver(it, false, entorno) }
         ContextCompat.registerReceiver(this, certificados, IntentFilter(KeyChain.ACTION_TRUST_STORE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -211,17 +211,19 @@ class Vigilante : Service() {
         if (ahora - desde > 5 * 60_000L) ajustes.edit().putLong("huecoDesde", desde).putLong("huecoHasta", ahora).apply()
     }
 
-    private fun repaso() {
+    private suspend fun repaso() {
         urgentes.trySend(Tarea.Accesos)
         urgentes.trySend(Tarea.Entorno)
+        buscarVersion()
+        // Una app puede entrar sin permisos y recibirlos días después: ahí se vuelve a revisar.
+        proteger("permisos") { revisarPermisos() }
         val ahora = System.currentTimeMillis()
         analizador.lector.appsDesde(ajustes.getLong("apps", ahora)).forEach { urgentes.trySend(Tarea.App(it)) }
         urgentes.trySend(Tarea.Marca("apps", ahora))
         recientes.trySend(Unit)
         // Lo que no se pudo consultar o leer se intenta otra vez, sin repetir el aviso si nada cambió.
         val otra = pendientes.toList()
-        pendientes.clear()
-        guardarPendientes()
+        pendientes -= otra.toSet()
         otra.forEach { if (it.startsWith("/")) encolar(File(it), reintento = true) else urgentes.trySend(Tarea.App(it)) }
         if (analizador.lista.toca()) try {
             analizador.actualizarLista()
@@ -235,6 +237,21 @@ class Vigilante : Service() {
         }
     }
 
+    private fun revisarPermisos() {
+        val hoy = analizador.lector.permisosDeTodas()
+        val guardado = ajustes.getStringSet("permisosVistos", null)
+        val antes = guardado?.associate { it.substringBefore('=') to it.substringAfter('=') }
+        if (antes != null) hoy.filter { (p, v) -> p in antes && antes[p] != v }.keys.forEach { urgentes.trySend(Tarea.App(it)) }
+        val nuevo = hoy.map { "${it.key}=${it.value}" }.toSet()
+        if (nuevo != guardado) ajustes.edit().putStringSet("permisosVistos", nuevo).apply()
+    }
+
+    private fun buscarVersion() {
+        val v = analizador.versiones
+        if (v.toca()) try { v.consultar() } catch (e: IOException) { Log.w("Centinela", "No se pudo buscar una versión nueva", e) }
+        v.nueva?.let { if (v.porAvisar(it)) notificar(this, VERSION, alerta(this, "Hay una Centinela nueva: ${it.nombre}", it.cambios.ifEmpty { "Toca para ver cómo actualizarla." }, null, null)) }
+    }
+
     private fun guardarPendientes() = ajustes.edit().putStringSet("pendientes", pendientes.toSet()).apply()
 
     private fun dejarPendiente(que: String) {
@@ -245,7 +262,14 @@ class Vigilante : Service() {
     private fun saltarElQueCerro() {
         val ruta = ajustes.getString("enCurso", null) ?: return
         val f = File(ruta)
-        ajustes.edit().remove("enCurso").putString("saltado", "$ruta|${marca(f)}").apply()
+        val cual = "$ruta|${marca(f)}"
+        // Pudo ser casualidad: un reinicio o una actualización justo en ese momento. Se le da otra oportunidad antes de culparlo.
+        if (ajustes.getString("cerroUnaVez", null) != cual) {
+            ajustes.edit().remove("enCurso").putString("cerroUnaVez", cual).apply()
+            if (f.isFile) encolar(f, reintento = true)
+            return
+        }
+        ajustes.edit().remove("enCurso").remove("cerroUnaVez").putString("saltado", cual).apply()
         if (f.isFile) avisar(
             "No pude revisarlo: ${Textos.visible(f.name)}",
             "Este archivo cerró a Centinela mientras lo revisaba. Si no lo esperabas, no lo abras y bórralo.", "ruta", ruta, Nivel.PELIGRO,
@@ -265,6 +289,8 @@ class Vigilante : Service() {
                     // Puede estar todavía copiándose. Tres intentos y se deja.
                     if (t.archivo.isFile && intentos.merge(t.archivo.path, 1, Int::plus)!! <= 3) dejarPendiente(t.archivo.path)
                     throw e
+                } catch (e: OutOfMemoryError) {
+                    avisar("No pude revisarlo: ${Textos.visible(t.archivo.name)}", "Necesita más memoria de la que tengo. Si no lo esperabas, no lo abras.", "ruta", t.archivo.path, Nivel.REVISAR)
                 }
             }
             is Tarea.Marca -> ajustes.edit().putLong(t.clave, t.valor).apply()
@@ -325,7 +351,7 @@ class Vigilante : Service() {
         if (!reintento && antes?.substringBeforeLast('|') == marca) return
         if (ajustes.getString("saltado", null) == "${f.path}|$marca") return
         // Se anota en disco antes de abrir un instalador, por si está hecho para tumbar a quien lo revise.
-        val delicado = f.extension.lowercase() in setOf("apk", "apks", "xapk", "apkm", "zip")
+        val delicado = f.extension.lowercase() in setOf("apk", "apks", "xapk", "apkm", "zip", "pdf", "html", "htm", "svg")
         if (delicado) ajustes.edit().putString("enCurso", f.path).commit()
         val a = try {
             analizador.archivo(f)
@@ -373,13 +399,14 @@ class Vigilante : Service() {
 
     /** Avisa si aparece un teclado, un certificado o una VPN, o si alguien enciende la depuración USB. */
     private fun revisarEntorno() {
-        val hoy = ReglasEntorno.claves(Entornos(this, analizador).leer())
+        val leido = Entornos(this, analizador).leer(completo = false)
+        val hoy = ReglasEntorno.claves(leido)
         val antes = ajustes.getStringSet("entorno", null)
         // La primera vez solo se anota cómo está el teléfono; lo que ya había se ve en «¿Me vigilan?».
         if (antes != null) ReglasEntorno.nuevas(antes, hoy).forEach { (clave, aviso) ->
             avisar(aviso.first, aviso.second, "revision", clave, Nivel.REVISAR)
         }
-        val guardar = ReglasEntorno.recordar(antes.orEmpty(), hoy.keys)
+        val guardar = ReglasEntorno.recordar(antes.orEmpty(), hoy.keys, leido.fallidas)
         if (antes != guardar) ajustes.edit().putStringSet("entorno", guardar).apply()
     }
 
@@ -431,7 +458,7 @@ class Vigilante : Service() {
 
     private fun fija(texto: String): Notification = NotificationCompat.Builder(this, "vigilancia")
         .setSmallIcon(R.drawable.ic_aviso).setColor(DORADO).setContentTitle("Vigilancia activa").setContentText(texto)
-        .setOngoing(true).setSilent(true).setOnlyAlertOnce(true).setContentIntent(abrir(this, null, null)).build()
+        .setVisibility(NotificationCompat.VISIBILITY_SECRET).setOngoing(true).setSilent(true).setOnlyAlertOnce(true).setContentIntent(abrir(this, null, null)).build()
 
     /** Como mucho una vez cada diez segundos: con mil fotos, reescribirla mil veces solo gasta batería. */
     private fun actualizarFija(ultimo: String) {
@@ -466,6 +493,7 @@ class Vigilante : Service() {
         private const val FIJA = 1
         private const val CAIDA = 2
         private const val VARIOS = 3
+        private const val VERSION = 4
         const val PRUEBA = "centinela-prueba-"
         private const val ES_CARPETA = 0x40000000
         private const val DORADO = 0xFF7A5A00.toInt()
@@ -481,7 +509,7 @@ class Vigilante : Service() {
             val e = ajustes(c).edit().putBoolean("activada", si)
             // Solo al encenderla de verdad se cuenta desde ahora. Si estaba encendida y se cayó, hay que revisar lo que se perdió.
             if (si && !estaba) e.putLong("apps", System.currentTimeMillis()).putLong("archivos", System.currentTimeMillis() / 1000)
-                .remove("accesos").remove("entorno").remove("huecoDesde").remove("huecoHasta").putBoolean("viva", false).remove("detenida")
+                .remove("accesos").remove("entorno").remove("permisosVistos").remove("huecoDesde").remove("huecoHasta").putBoolean("viva", false).remove("detenida")
             e.apply()
             if (si) arrancar(c) else {
                 c.stopService(Intent(c, Vigilante::class.java))
@@ -517,15 +545,16 @@ class Vigilante : Service() {
             notificar(c, CAIDA, alerta(c, "La vigilancia se detuvo", "El teléfono cerró Centinela. Toca para reanudarla y revisar lo que llegó.", null, null))
         }
 
+        /** No sale en la pantalla bloqueada: ahí podría leerla justo la persona que te vigila. */
         private fun alerta(c: Context, titulo: String, texto: String, tipo: String?, valor: String?) =
-            NotificationCompat.Builder(c, "alertas").setSmallIcon(R.drawable.ic_aviso).setColor(DORADO)
+            NotificationCompat.Builder(c, "alertas").setVisibility(NotificationCompat.VISIBILITY_SECRET).setSmallIcon(R.drawable.ic_aviso).setColor(DORADO)
                 .setContentTitle(titulo).setContentText(texto).setStyle(NotificationCompat.BigTextStyle().bigText(texto))
                 .setOnlyAlertOnce(true).setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).setContentIntent(abrir(c, tipo, valor)).build()
 
         /** Un aviso por número, sin sonido: el teléfono ya está sonando o pediste que no suene. */
         fun avisarLlamada(c: Context, titulo: String, texto: String, id: String) {
             crearCanales(c)
-            notificar(c, "llamada:$id".hashCode(), NotificationCompat.Builder(c, "llamadas").setSmallIcon(R.drawable.ic_aviso).setColor(DORADO)
+            notificar(c, "llamada:$id".hashCode(), NotificationCompat.Builder(c, "llamadas").setVisibility(NotificationCompat.VISIBILITY_SECRET).setTimeoutAfter(24 * 60 * 60_000L).setSmallIcon(R.drawable.ic_aviso).setColor(DORADO)
                 .setContentTitle(titulo).setContentText(texto).setStyle(NotificationCompat.BigTextStyle().bigText(texto))
                 .setAutoCancel(true).setContentIntent(abrir(c, "sospechosos", "")).build())
         }

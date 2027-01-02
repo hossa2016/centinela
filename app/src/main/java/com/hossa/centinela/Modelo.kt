@@ -14,6 +14,7 @@ import com.hossa.centinela.nucleo.EnlaceRevisado
 import com.hossa.centinela.nucleo.Filtros
 import com.hossa.centinela.nucleo.Informe
 import com.hossa.centinela.nucleo.Nivel
+import com.hossa.centinela.nucleo.Novedad
 import com.hossa.centinela.nucleo.Punto
 import com.hossa.centinela.nucleo.ReglasArchivo
 import com.hossa.centinela.nucleo.ReglasEnlace
@@ -91,6 +92,8 @@ data class Estado(
     val respaldo: Analizador.Respaldo? = null,
     val respaldoApps: List<String> = emptyList(),
     val candado: Boolean = false,
+    /** Versión más nueva que esta, si la hay. */
+    val novedad: Novedad? = null,
     val filtros: Filtros = Filtros(),
     val filtroElegido: Boolean = false,
     val sospechosos: List<Sospechoso> = emptyList(),
@@ -133,7 +136,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
             vigilancia = Vigilante.activada(ctx), vigilando = Vigilante.activo.value,
             huecoDesde = v.getLong("huecoDesde", 0), huecoHasta = v.getLong("huecoHasta", 0),
             filtros = analizador.sospechosos.filtros, filtroElegido = Filtro.elegida(ctx), sospechosos = analizador.sospechosos.lista.value,
-            candado = Candado.puesto(ctx), conClave = analizador.nube.clave.isNotEmpty(), fechaLista = analizador.lista.fecha,
+            candado = Candado.puesto(ctx), novedad = analizador.versiones.nueva, conClave = analizador.nube.clave.isNotEmpty(), fechaLista = analizador.lista.fecha,
             fecha = resumen.getLong("fecha", 0), resumenAlto = resumen.getInt("alto", 0), resumenRevisar = resumen.getInt("revisar", 0),
             fechaConArchivos = resumen.getBoolean("archivos", false),
         )
@@ -145,6 +148,15 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         _estado.update { situacion(it) }
         if (Vigilante.activada(ctx) && (!Vigilante.activo.value || (_estado.value.permisoArchivos && !antes))) Vigilante.arrancar(ctx)
         if (analizador.lista.toca()) actualizarLista(false)
+        if (analizador.versiones.toca()) buscarVersion(false)
+        // Si vienes de quitar algo en los ajustes, tiene que dejar de salir.
+        if (_estado.value.revision != null) revisarEntorno(callado = true)
+        _estado.value.sueltaApp?.ficha?.paquete?.let { p ->
+            viewModelScope.launch {
+                val hoy = withContext(Dispatchers.IO) { try { analizador.app(p) } catch (e: RuntimeException) { _estado.value.sueltaApp } }
+                _estado.update { if (it.sueltaApp?.ficha?.paquete == p) it.copy(sueltaApp = hoy) else it }
+            }
+        }
         viewModelScope.launch {
             leerHistorial()
             if (_estado.value.analizando) return@launch
@@ -219,7 +231,7 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         val id = "m:" + java.security.MessageDigest.getInstance("SHA-256").digest("$quien|$texto".toByteArray()).take(12).joinToString("") { "%02x".format(it) }
         _estado.update { it.copy(mensajeGuardado = true) }
         lista("Guardado en Sospechosos") {
-            guardar(Sospechoso(id, false, quien.trim().take(60), texto, informe.hallazgos.map { it.titulo }.distinct().take(4), ahora, ahora))
+            guardar(Sospechoso(id, false, quien.trim().take(60), texto, informe.hallazgos.map { it.titulo }.distinct().take(4), ahora, ahora, conservar = true))
         }
     }
 
@@ -230,12 +242,24 @@ class Modelo(app: Application) : AndroidViewModel(app) {
         salida.use { it.write(ReglasLlamada.informe(s.lista.value, s.filtros.prefijos) { t -> f.format(t) }.toByteArray()) }
     }
 
-    fun revisarEntorno() {
-        _estado.update { it.copy(revision = null) }
+    fun buscarVersion(pedida: Boolean) {
+        viewModelScope.launch {
+            val fallo = withContext(Dispatchers.IO) { try { analizador.versiones.consultar(); null } catch (e: IOException) { Log.w("Centinela", "Sin versión", e); "No pude buscar. Revisa tu conexión" } }
+            _estado.update { s -> situacion(s).let { if (pedida) it.copy(aviso = fallo ?: if (it.novedad == null) "Ya tienes la última versión" else "Hay una versión nueva") else it } }
+        }
+    }
+
+    fun revisarEntorno(callado: Boolean = false) {
+        if (!callado) _estado.update { it.copy(revision = null) }
         viewModelScope.launch {
             val puntos = withContext(Dispatchers.IO) {
                 val hoy = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(System.currentTimeMillis())
-                ReglasEntorno.revisar(Entornos(ctx, analizador).leer(), hoy)
+                try {
+                    ReglasEntorno.revisar(Entornos(ctx, analizador).leer(completo = true), hoy)
+                } catch (e: Exception) {
+                    Log.w("Centinela", "Falló la revisión", e)
+                    listOf(Punto(Nivel.REVISAR, "No pude terminar la revisión", "Algo del teléfono no se dejó leer. Toca «Revisar otra vez»."))
+                }
             }
             _estado.update { it.copy(revision = puntos) }
         }

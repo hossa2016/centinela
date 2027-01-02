@@ -32,10 +32,10 @@ object ReglasApp {
     private val DINERO = setOf(
         "nequi", "bancolombia", "daviplata", "davivienda", "davibank", "bbva", "banco de bogota", "banco popular",
         "av villas", "scotiabank", "colpatria", "nubank", "lulo bank", "movii", "banco agrario",
-        "banco caja social", "paypal", "binance", "mercado pago", "banco bogota", "banco de occidente", "rappipay", "bre-b",
+        "banco caja social", "itau", "banco falabella", "bancoomeva", "serfinanza", "global66", "pibank", "tpaga", "transfiya", "banco w", "paypal", "binance", "mercado pago", "banco bogota", "banco de occidente", "rappipay", "bre-b",
     )
-    private val DINERO_EXACTO = setOf("nu", "dale!", "dale", "nu colombia", "nu cuenta", "nu bank")
-    private val ENTIDADES = setOf("simit", "dian", "sisben", "runt", "fiscalia", "policia nacional", "colpensiones", "registraduria")
+    private val DINERO_EXACTO = setOf("bold", "addi", "pse", "uala", "nu", "dale!", "dale", "nu colombia", "nu cuenta", "nu bank")
+    private val ENTIDADES = setOf("simit", "dian", "sisben", "runt", "fiscalia", "policia nacional", "colpensiones", "registraduria", "renta ciudadana", "prosperidad social", "migracion colombia", "multas de transito")
 
     /** Firma de WhatsApp, en SHA-256 y SHA-1. */
     private val FIRMA_WHATSAPP = setOf(
@@ -43,7 +43,7 @@ object ReglasApp {
     )
     private val CIFRAS = mapOf('0' to 'o', '1' to 'i', '3' to 'e', '4' to 'a', '5' to 's')
     /** Palabras que aparecen dentro de otras: «monochrome». */
-    private val SOLO_PALABRA = setOf("chrome", "colpatria")
+    private val SOLO_PALABRA = setOf("chrome", "colpatria", "movii", "tpaga", "banco w")
     private val REMOTAS = listOf(
         "com.anydesk.", "com.teamviewer.", "com.carriez.flutter_hbb", "com.sand.airdroid", "com.sand.airmirror",
         "com.logmein.rescuemobile", "com.splashtop.streamer", "com.zoho.assist", "com.rsupport.",
@@ -52,7 +52,7 @@ object ReglasApp {
         "^(factura|actualizacion|actualizar|update|invitacion|citacion|comparendo|multa|fotomulta|comprobante|" +
             "notificacion judicial|proteccion (de )?tarjeta|mi tarjeta|soporte tecnico|seguridad bancaria)\\b",
     )
-    private val CREDITO = Regex("\\b(credi|prestamo|prestamos|plata|efectivo|cash|loan|dinero rapido)")
+    private val CREDITO = Regex("\\b(credi(to|tos|ya|facil|rapido|plata|cash)?\\b|(presta|presti|prestamo|prestamos)|plata\\b|efectivo\\b|cash\\b|loans?\\b(?! calc)|dinero (rapido|ya|facil)|lana rapida|rapicredit|ultracredito|flash ?peso|solventa\\b|money ?man\\b)")
 
     fun conocidos(espia: String?, malware: String?, instalada: Boolean = true): List<Hallazgo> = listOfNotNull(
         espia?.let {
@@ -114,11 +114,20 @@ object ReglasApp {
                 "Pide ver todas tus apps e instalar otras. Así llega mucho malware: primero una app que parece normal " +
                     "y después la peligrosa.", 20,
             )
-            if (!f.emulaTarjeta && P + "NFC" in f.pedidos && Regex("\\b(tarjeta|datafono|pagos?)\\b").containsMatchIn(nombre)) h += Hallazgo(
+            if (INSTALAR in f.pedidos && f.declaraVpn) h += Hallazgo(
+                "Puede instalar apps y desviar tu internet",
+                "Junta dos permisos que usan los instaladores trampa: crean una VPN para estorbar a Google Play Protect y luego instalan la app " +
+                    "peligrosa. Algunos bloqueadores de anuncios también los piden.", 20,
+            )
+            if (f.instaladorDentro) h += Hallazgo(
+                "Trae otra app escondida",
+                "Entre sus archivos hay otro instalador. Así entra mucho malware: primero una app que parece normal y después la peligrosa.", 25,
+            )
+            if (!f.emulaTarjeta && P + "NFC" in f.pedidos && Regex("\\b(tarjetas?|datafono|pagos?|cartao|cartoes|cards?|pay|nfc|banco|protec[a-z]*)\\b").containsMatchIn(nombre)) h += Hallazgo(
                 "Podría leer tu tarjeta",
                 "Se llama como una app de pagos y usa el NFC. Hay estafas que piden acercar tu tarjeta al celular: no lo hagas.", 25,
             )
-            if (f.emulaTarjeta && P + "NFC" in f.pedidos) h += Hallazgo(
+            if (f.emulaTarjeta) h += Hallazgo(
                 "Puede hacerse pasar por una tarjeta",
                 "Usa el NFC para imitar una tarjeta sin contacto. Hay estafas que piden acercar tu tarjeta al celular " +
                     "para copiarla: no lo hagas.", 40,
@@ -132,6 +141,10 @@ object ReglasApp {
             "Combinación típica de robo bancario",
             "Junta lectura de SMS con dibujar encima de otras apps: así se muestra una pantalla falsa del banco " +
                 "y se captura el código de seguridad.", 25, pleno = f.accesibilidadActiva,
+        )
+        if (f.accesibilidadActiva && encima && !f.deTienda) h += Hallazgo(
+            "Puede taparte la pantalla y manejarla",
+            "Con esos dos permisos juntos, los troyanos bancarios ponen una pantalla falsa encima del banco y tocan por ti.", 15, pleno = true,
         )
         if (tiene(setOf(ENVIAR_SMS))) h += Hallazgo(
             "Envía SMS", "$verbo mandar mensajes desde tu línea, lo que puede costarte dinero.", 10,

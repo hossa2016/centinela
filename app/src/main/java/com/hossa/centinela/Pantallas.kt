@@ -110,10 +110,11 @@ fun Pantallas(modelo: Modelo) {
             when {
                 app != null -> DetalleApp(app, cerrarDetalle, { modelo.aceptarCambios(app) }) { modelo.confiar(app, it) }
                 archivo != null -> DetalleArchivo(archivo, cerrarDetalle) { cerrarDetalle(); modelo.borrar(archivo.archivo) }
-                pantalla == "enlaces" -> PantallaEnlaces(e, modelo, cerrarPantalla)
+                pantalla == "enlaces" -> PantallaEnlaces(e, modelo, { pantalla = "ayuda" }, cerrarPantalla)
                 pantalla == "historial" -> PantallaHistorial(e, modelo, cerrarPantalla)
                 pantalla == "revision" -> PantallaRevision(e, modelo, { modelo.abrir(it, null) }, cerrarPantalla)
                 pantalla == "sospechosos" -> PantallaSospechosos(e, modelo, { pantalla = "enlaces" }, cerrarPantalla)
+                pantalla == "ayuda" -> PantallaAyuda({ pantalla = "revision" }, cerrarPantalla)
                 pantalla == "ajustes" -> PantallaAjustes(e, modelo, cerrarPantalla)
                 else -> LazyColumn(
                     state = lista,
@@ -121,6 +122,16 @@ fun Pantallas(modelo: Modelo) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     item { Cabecera(e, modelo) }
+                    e.novedad?.let { n ->
+                        item {
+                            Tarjeta {
+                                Subtitulo("Hay una versión nueva: ${n.nombre}")
+                                if (n.cambios.isNotEmpty()) Texto(n.cambios)
+                                Texto("Se abre la página de descargas. Baja centinela.apk e instálala encima: no pierdes nada.", Modifier.padding(top = 4.dp))
+                                Secundario("Ver la descarga", Modifier.padding(top = 10.dp)) { abrir(ctx, Intent(Intent.ACTION_VIEW, Uri.parse(Versiones.PAGINA))) }
+                            }
+                        }
+                    }
                     if (!e.listo && !e.analizando && e.fecha == 0L) item { PrimerosPasos(e, modelo) }
                     if (e.nuevas > 0 && !e.analizando) item { AlertasNuevas(e) { pantalla = "historial" } }
                     if (e.listo) porRevisar(e, { paquete = it }, { ruta = it })
@@ -130,6 +141,7 @@ fun Pantallas(modelo: Modelo) {
                         val n = e.sospechosos.count { it.decision == com.hossa.centinela.nucleo.Decision.VISTO && (!it.llamada || it.frenadas > 0) }
                         Secundario(if (n == 0) "Llamadas y mensajes" else "Llamadas y mensajes ($n)", Modifier.fillMaxWidth()) { pantalla = "sospechosos" }
                     }
+                    item { Secundario("Ya caí, ¿qué hago?", Modifier.fillMaxWidth()) { pantalla = "ayuda" } }
                     item { Secundario("¿Me vigilan?", Modifier.fillMaxWidth()) { pantalla = "revision" } }
                     item {
                         val juntos = LocalDensity.current.fontScale <= 1.3f
@@ -551,7 +563,7 @@ private fun Motivos(hallazgos: List<Hallazgo>, vacio: String) = Tarjeta {
 }
 
 @Composable
-private fun PantallaEnlaces(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoja("Revisar un mensaje", volver) {
+private fun PantallaEnlaces(e: Estado, modelo: Modelo, ayuda: () -> Unit, volver: () -> Unit) = Hoja("Revisar un mensaje", volver) {
     val portapapeles = LocalClipboardManager.current
     val ctx = LocalContext.current
     var texto by rememberSaveable { mutableStateOf(e.textoEnlace) }
@@ -574,13 +586,13 @@ private fun PantallaEnlaces(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
             }
             if (m.nivel == Nivel.BAJO) Texto("Puedo equivocarme. Si te piden plata, claves o un código, confirma llamando tú al número de siempre.", Modifier.padding(top = 8.dp))
         }
-        GuardarMensaje(e.mensajeGuardado, modelo::guardarMensaje)
+        if (m.nivel != Nivel.BAJO) Enlace("Ya respondí o ya di mis datos", tocar = ayuda)
     }
     e.enlaces.forEach { a ->
         Tarjeta(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
             Etiqueta(
                 a.informe.nivel,
-                when (a.informe.nivel) { Nivel.PELIGRO -> "No lo abras"; Nivel.REVISAR -> "Ten cuidado"; Nivel.BAJO -> "Sin señales de engaño" },
+                when (a.informe.nivel) { Nivel.PELIGRO -> "No lo abras"; Nivel.REVISAR -> "Ten cuidado"; Nivel.BAJO -> if (a.informe.hallazgos.isEmpty()) "Sin señales de engaño" else "Pocas señales. Confirma antes" },
             )
             Text(Textos.visible(a.sitio, 100), Modifier.padding(top = 4.dp), fontWeight = FontWeight.Bold, fontSize = 19.sp)
             Texto(Textos.visible(a.url, 300))
@@ -601,6 +613,7 @@ private fun PantallaEnlaces(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
             }
         }
     }
+    if (e.mensaje != null) GuardarMensaje(e.mensajeGuardado, modelo::guardarMensaje)
 }
 
 @Composable
@@ -685,6 +698,13 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
         Secundario("Recuperar respaldo", Modifier.fillMaxWidth().padding(top = 8.dp)) { traer.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
     }
     Tarjeta {
+        Subtitulo("Versión de Centinela")
+        Texto(e.novedad?.let { "Hay una nueva: ${it.nombre}. ${it.cambios}" } ?: "Busco sola una vez al día y te aviso. No se instala nada sin ti.")
+        Secundario(if (e.novedad == null) "Buscar versión nueva" else "Ver la descarga", Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            if (e.novedad == null) modelo.buscarVersion(true) else abrir(ctx, Intent(Intent.ACTION_VIEW, Uri.parse(Versiones.PAGINA)))
+        }
+    }
+    Tarjeta {
         Subtitulo("Diagnóstico")
         Texto("Si algo falla, copia este resumen y mándaselo a quien te ayuda. Lleva el modelo del teléfono y los cierres de Centinela, no tus apps ni tus archivos.")
         Secundario("Copiar diagnóstico", Modifier.fillMaxWidth().padding(top = 10.dp)) {
@@ -720,6 +740,7 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
     if (e.respaldo != null) Confirmar(
         "¿Recuperar este respaldo?",
         (if (e.respaldoApps.isEmpty()) "No marca ninguna app como de confianza." else "Vas a confiar en: ${e.respaldoApps.joinToString(", ")}.") +
+            e.respaldo.llamadas.let { (n, p) -> if (n + p > 0) " También trae ${plural(n, "número o mensaje guardado", "números y mensajes guardados")} y ${plural(p, "prefijo bloqueado", "prefijos bloqueados")}." else "" } +
             " Acéptalo solo si lo guardaste tú.",
         "Recuperar", modelo::rechazarRespaldo,
     ) { modelo.aceptarRespaldo() }

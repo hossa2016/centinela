@@ -26,7 +26,7 @@ class Sospechosos(ctx: Context) {
     var filtros: Filtros
         get() = Filtros(
             ajustes.getBoolean("activo", false), ajustes.getBoolean("exterior", false), ajustes.getBoolean("ocultas", false),
-            ajustes.getBoolean("desconocidas", false), ajustes.getStringSet("prefijos", null).orEmpty().toSet(),
+            ajustes.getBoolean("desconocidas", false), ajustes.getStringSet("prefijos", null).orEmpty().mapNotNull(com.hossa.centinela.nucleo.Telefonos::prefijo).toSet(),
         )
         set(f) = ajustes.edit().putBoolean("activo", f.activo).putBoolean("exterior", f.exterior).putBoolean("ocultas", f.ocultas)
             .putBoolean("desconocidas", f.desconocidas).putStringSet("prefijos", f.prefijos).apply()

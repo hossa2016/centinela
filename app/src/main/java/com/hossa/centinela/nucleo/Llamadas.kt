@@ -44,7 +44,7 @@ object Telefonos {
         return when {
             clave.startsWith("+57") && local.length == 10 && local[0] == '3' -> "Celular de Colombia"
             clave.startsWith("+57") && local.length == 10 && local.startsWith("60") ->
-                REGIONES[local[2]]?.let { "Fijo de $it" } ?: "Fijo de Colombia"
+                REGIONES[local[2]]?.let { "Fijo de $it".replace("de el ", "del ") } ?: "Fijo de Colombia"
             clave.startsWith("+57") -> "Número de Colombia"
             clave.startsWith("+") -> PAISES.firstOrNull { clave.startsWith("+" + it.first) }?.let { "De otro país: ${it.second}" } ?: "De otro país"
             clave.startsWith("018000") || clave.startsWith("01800") -> "Línea gratuita"
@@ -55,15 +55,25 @@ object Telefonos {
 
     /** Un prefijo demasiado corto bloquearía medio país. Devuelve null si no sirve. */
     fun prefijo(escrito: String): String? {
-        val n = escrito.filter { it in '0'..'9' || it == '+' }
-        val d = n.filter { it != '+' }
+        val crudo = escrito.filter { it in '0'..'9' || it == '+' }
+        val digitos = crudo.filter { it != '+' }
+        // «0058» es lo mismo que «+58», y «57300» lo mismo que «+57300»: se guardan como llegan las llamadas.
+        val n = when {
+            crudo.startsWith("+") -> "+$digitos"
+            digitos.startsWith("00") -> "+" + digitos.drop(2)
+            digitos.startsWith("57") -> "+$digitos"
+            digitos.length >= 3 && (digitos[0] == '3' || digitos.startsWith("60")) -> "+57$digitos"
+            else -> digitos
+        }
         return when {
-            n.startsWith("+57") -> n.takeIf { d.length >= 5 }
-            n.startsWith("+") -> n.takeIf { d.isNotEmpty() }
-            d.length < 3 -> null
-            d.startsWith("57") && d.length >= 5 -> "+$d"
-            d[0] == '3' || d.startsWith("60") -> "+57$d"
-            else -> d
+            // «+5» es el comienzo de «+57»: cortaría toda Colombia.
+            "+57".startsWith(n) -> null
+            n.startsWith("+57") -> n.takeIf { it.length >= 6 }
+            n.startsWith("+") -> n
+            n.length < 3 -> null
+            // Ninguna llamada llega así, salvo las líneas gratuitas: daría una falsa seguridad.
+            n[0] == '0' && !n.startsWith("018") && n != "01" -> null
+            else -> n
         }
     }
 }
@@ -94,17 +104,18 @@ object ReglasLlamada {
         if (!f.activo) return Accion.SONAR to ""
         val antes = lista.firstOrNull { it.llamada && it.id == id }
         if (antes?.decision == Decision.CONFIABLE) return Accion.SONAR to "Lo marcaste de confianza"
-        if (id == OCULTO) return if (f.ocultas) Accion.SILENCIAR to "Número oculto" else Accion.SONAR to ""
+        // Quien llama por algo urgente suele insistir: la segunda vez seguida suena.
+        val insiste = antes != null && ahora - antes.ultima in 0..INSISTE
+        fun callar(motivo: String) = if (insiste) Accion.SONAR to "Insistió en menos de cinco minutos" else Accion.SILENCIAR to motivo
+        if (id == OCULTO) return if (f.ocultas || f.desconocidas) callar("Número oculto") else Accion.SONAR to ""
         if (antes?.decision == Decision.BLOQUEADO) return Accion.BLOQUEAR to "Lo bloqueaste"
         f.prefijos.firstOrNull { id.startsWith(it) }?.let { return Accion.BLOQUEAR to "Bloqueaste los que empiezan por $it" }
         // 123, 165 o el número corto de una empresa: nunca se callan solos.
         if (id.length < 7) return Accion.SONAR to ""
         if (lista.any { !it.llamada && it.decision == Decision.VISTO && Telefonos.esNumero(it.quien) && Telefonos.clave(it.quien) == id })
             return Accion.SILENCIAR to "Guardaste un mensaje sospechoso de este número"
-        if (f.exterior && !Telefonos.deColombia(id)) return Accion.SILENCIAR to "Viene de otro país"
-        // Quien llama por algo urgente suele insistir: la segunda vez seguida suena.
-        if (f.desconocidas) return if (antes != null && ahora - antes.ultima in 0..INSISTE) Accion.SONAR to "Insistió en menos de cinco minutos"
-        else Accion.SILENCIAR to "No está en tus contactos"
+        if (f.exterior && !Telefonos.deColombia(id)) return callar("Viene de otro país")
+        if (f.desconocidas) return callar("No está en tus contactos")
         return Accion.SONAR to ""
     }
 

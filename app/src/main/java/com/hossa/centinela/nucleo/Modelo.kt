@@ -55,6 +55,9 @@ data class FichaApp(
     /** null cuando no se puede saber (APK sin instalar). */
     val tieneIcono: Boolean? = null,
     val depurable: Boolean = false,
+    val declaraVpn: Boolean = false,
+    /** Trae otro instalador escondido entre sus archivos. */
+    val instaladorDentro: Boolean = false,
     val targetSdk: Int = 35,
     val firma: String = "",
     val deFabrica: Boolean = false,

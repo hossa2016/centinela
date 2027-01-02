@@ -39,6 +39,7 @@ class Analizador private constructor(ctx: Context) {
     val historial = Historial(ctx)
     val lista = ListaEspias(ctx)
     val sospechosos = Sospechosos(ctx)
+    val versiones = Versiones(ctx)
     private val confianza = ctx.getSharedPreferences("confianza", Context.MODE_PRIVATE)
     private val memoria = ctx.getSharedPreferences("memoria", Context.MODE_PRIVATE)
     @Volatile private var cargada: Conocidas? = null
@@ -62,14 +63,34 @@ class Analizador private constructor(ctx: Context) {
                 f = f.copy(huella = huella, malware = r.malware)
                 pendiente = r.pendiente
             }
+            f = f.copy(instaladorDentro = lector.apkDe(paquete)?.let(::traeInstalador) == true)
         }
         f = f.copy(espia = conocidas.app(f))
         var cambios = emptyList<String>()
         if (!f.deFabrica) {
-            val antes = recordar(paquete)
+            val antes = recordar(f)
             if (antes == null) guardar(f) else cambios = Cambios.comparar(antes, f)
         }
         return AppRevisada(f, ReglasApp.evaluar(f), esConfiable(f), cambios, pendiente)
+    }
+
+    /** Solo se abre otra vez si el archivo cambió. */
+    private val instaladores = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private fun traeInstalador(apk: File): Boolean =
+        instaladores.getOrPut("${apk.path}|${apk.length()}|${apk.lastModified()}") { ReglasArchivo.instaladorDentro(apk) }
+
+    class Repasada(val app: AppEntorno, val espia: Boolean)
+
+    /** Para «¿Me vigilan?»: si está en la lista de apps espía o si junta accesos íntimos sin estarlo. */
+    fun repasar(paquete: String, control: Lector.Control): Repasada? = control.ficha(paquete)?.let { f ->
+        val oculta = f.tieneIcono == false
+        val confiable = esConfiable(f)
+        val cosas = if (f.deFabrica || confiable) emptyList() else Cambios.intimos(f)
+        // Una app de tienda con ícono y muchos permisos es lo normal: WhatsApp los tiene todos.
+        val rara = if (oculta) cosas.size >= 2 else !f.deTienda && cosas.size >= 3
+        Repasada(
+            AppEntorno(f.paquete, f.nombre, f.deFabrica, f.deTienda, confiable, if (rara) cosas else emptyList(), oculta), conocidas.app(f) != null,
+        )
     }
 
     /** Repaso rápido contra la lista de apps espía, sin calcular huellas. */
@@ -78,7 +99,7 @@ class Analizador private constructor(ctx: Context) {
 
     /** Quién es una app, sin calcular huellas ni tocar lo que se recuerda de ella. */
     fun ligera(paquete: String, control: Lector.Control): AppEntorno? = control.ficha(paquete)?.let {
-        AppEntorno(it.paquete, it.nombre, it.deFabrica, it.deTienda, esConfiable(it))
+        AppEntorno(it.paquete, it.nombre, it.deFabrica, it.deTienda, esConfiable(it), sinIcono = it.tieneIcono == false)
     }
 
     fun archivo(f: File): ArchivoRevisado {
@@ -94,7 +115,7 @@ class Analizador private constructor(ctx: Context) {
         var nube = Nube.Respuesta(null)
         if (programa || Informe.de(a.hallazgos).nivel != Nivel.BAJO) {
             val h = lector.huella(f)
-            fichas = fichas.map { it.copy(huella = h) }
+            fichas = fichas.map { it.copy(huella = h, instaladorDentro = a.tipo == Tipo.APK && ReglasArchivo.instaladorDentro(f)) }
             espia = fichas.firstNotNullOfOrNull(conocidas::app) ?: conocidas.archivo(h)
             nube = this.nube.consultar(h)
         }
@@ -120,21 +141,22 @@ class Analizador private constructor(ctx: Context) {
         confianza.edit().apply { if (si) putString(f.paquete, f.firma) else remove(f.paquete) }.apply()
 
     /** Toma el estado actual de la app como el normal. */
-    fun guardar(f: FichaApp) {
-        val x = Cambios.foto(f)
+    fun guardar(f: FichaApp) = guardar(f.paquete, Cambios.foto(f))
+
+    private fun guardar(paquete: String, x: Foto) {
         val j = JSONObject().put("f", x.firma).put("p", JSONArray(x.permisos.toList()))
             .put("a", x.accesibilidad).put("d", x.administrador).put("n", x.notificaciones)
             .put("t", x.deTienda).put("i", x.icono).put("da", x.declaraAccesibilidad).put("no", x.nombre)
-            .put("c", JSONArray(x.concedidos.toList()))
-        memoria.edit().putString(f.paquete, j.toString()).apply()
+            .put("c", JSONArray(x.concedidos.toList())).put("v", 2)
+        memoria.edit().putString(paquete, j.toString()).apply()
     }
 
-    private fun recordar(paquete: String): Foto? = try {
-        memoria.getString(paquete, null)?.let { JSONObject(it) }?.let { j ->
+    private fun recordar(f: FichaApp): Foto? = try {
+        memoria.getString(f.paquete, null)?.let { JSONObject(it) }?.let { j ->
             Foto(
                 j.getString("f"), j.getJSONArray("p").textos(), j.getBoolean("a"), j.getBoolean("d"), j.getBoolean("n"),
                 j.getBoolean("t"), j.getBoolean("i"), j.getBoolean("da"), j.getString("no"), j.getJSONArray("c").textos(),
-            )
+            ).let { if (j.optInt("v") >= 2) it else Cambios.ponerAlDia(it, f).also { x -> guardar(f.paquete, x) } }
         }
     } catch (e: JSONException) {
         null
@@ -150,7 +172,10 @@ class Analizador private constructor(ctx: Context) {
     }
 
     /** Un respaldo ya comprobado, listo para que el usuario vea qué trae antes de aceptarlo. */
-    class Respaldo(val confianza: Map<String, String>, val memoria: Map<String, String>, val historial: JSONArray, val sospechosos: JSONObject?)
+    class Respaldo(val confianza: Map<String, String>, val memoria: Map<String, String>, val historial: JSONArray, val sospechosos: JSONObject?) {
+        /** Cuántos números o mensajes y cuántos prefijos trae. */
+        val llamadas get() = (sospechosos?.getJSONArray("lista")?.length() ?: 0) to (sospechosos?.getJSONArray("prefijos")?.length() ?: 0)
+    }
 
     /** Lanza JSONException si el archivo no es un respaldo de Centinela. No cambia nada. */
     fun leerRespaldo(texto: String): Respaldo {

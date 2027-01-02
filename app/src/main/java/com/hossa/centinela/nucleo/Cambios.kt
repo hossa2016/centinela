@@ -21,12 +21,31 @@ object Cambios {
         "REQUEST_INSTALL_PACKAGES" to "instalar otras apps",
         "MANAGE_EXTERNAL_STORAGE" to "ver todos tus archivos",
     ).mapKeys { "android.permission." + it.key }
+    /** Lo que se recuerda concedido. Antes de la 0.8 solo se guardaban los SMS. */
+    val INTIMOS = setOf("READ_SMS", "RECEIVE_SMS", "RECORD_AUDIO", "CAMERA", "ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "READ_CONTACTS", "READ_CALL_LOG")
+        .map { "android.permission.$it" }.toSet()
     private val SMS = setOf("android.permission.READ_SMS", "android.permission.RECEIVE_SMS")
 
     fun foto(f: FichaApp) = Foto(
         f.firma, f.pedidos intersect SENSIBLES.keys, f.accesibilidadActiva, f.administrador, f.leeNotificaciones,
-        f.deTienda, f.tieneIcono != false, f.declaraAccesibilidad, f.nombre, f.concedidos intersect SMS,
+        f.deTienda, f.tieneIcono != false, f.declaraAccesibilidad, f.nombre, f.concedidos intersect INTIMOS,
     )
+
+    /** Un recuerdo viejo no sabe qué más estaba concedido: se toma lo de hoy como normal para no avisar de cosas viejas. */
+    fun ponerAlDia(antes: Foto, f: FichaApp) = antes.copy(concedidos = antes.concedidos + (foto(f).concedidos - SMS))
+
+    /** Cosas íntimas que ya puede hacer, en palabras. Leer y recibir SMS cuentan una vez; las dos ubicaciones, también. */
+    fun intimos(f: FichaApp): List<String> {
+        val c = f.concedidos.map { it.removePrefix("android.permission.") }.toSet()
+        return buildList {
+            if ("RECORD_AUDIO" in c) add("usar el micrófono")
+            if ("CAMERA" in c) add("usar la cámara")
+            if ("ACCESS_BACKGROUND_LOCATION" in c) add("ver dónde estás todo el tiempo") else if ("ACCESS_FINE_LOCATION" in c) add("ver tu ubicación")
+            if ("READ_SMS" in c || "RECEIVE_SMS" in c) add("leer tus SMS")
+            if ("READ_CALL_LOG" in c) add("ver tus llamadas")
+            if ("READ_CONTACTS" in c) add("leer tus contactos")
+        }
+    }
 
     fun comparar(antes: Foto, f: FichaApp): List<String> {
         val hoy = foto(f)
@@ -44,7 +63,12 @@ object Cambios {
             if (hoy.declaraAccesibilidad && !antes.declaraAccesibilidad && !hoy.accesibilidad)
                 add("Ahora está preparada para pedirte el control de la pantalla.")
             nuevos.forEach { add("Ahora pide permiso para ${SENSIBLES[it]}.") }
-            if ((hoy.concedidos - antes.concedidos - nuevos).isNotEmpty()) add("Ahora tiene permiso para leer tus SMS.")
+            val dados = hoy.concedidos - antes.concedidos - nuevos
+            if (dados.any { it in SMS }) add("Ahora tiene permiso para leer tus SMS.")
+            // Dar un permiso suelto es normal. Se avisa si una app de fuera de tienda va juntando acceso a lo íntimo.
+            val otros = dados - SMS
+            if (!hoy.deTienda && otros.isNotEmpty() && hoy.concedidos.size >= 3)
+                add("Recibió permiso para ${otros.mapNotNull { SENSIBLES[it] }.joinToString(", ")}. Ya tiene acceso a varias cosas íntimas.")
         }
     }
 }

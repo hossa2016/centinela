@@ -82,7 +82,7 @@ fun PantallaSospechosos(e: Estado, modelo: Modelo, revisarMensaje: () -> Unit, v
         item {
             Tarjeta {
                 Subtitulo("Qué se guarda")
-                Texto("Solo en este teléfono. Lo que no decidas se borra a los 90 días, salvo lo que marques para conservar. El número que ves puede ser falso, así que esta lista no prueba quién llamó.")
+                Texto("Solo en este teléfono. Las llamadas que no decidas se borran a los 90 días. Los mensajes se quedan hasta que los borres. El número que ves puede ser falso, así que esta lista no prueba quién llamó.")
                 if (orden.isNotEmpty()) {
                     Secundario("Exportar la lista", Modifier.padding(top = 10.dp)) { exportar.launch("centinela-sospechosos.txt") }
                     Enlace("Vaciar lo no decidido") { vaciar = true }
@@ -126,10 +126,10 @@ private fun TarjetaLlamadas(e: Estado, modelo: Modelo) = Tarjeta {
     else {
         if (!e.permisoAvisos) Text("No puedo avisarte: faltan las notificaciones.", color = Nivel.REVISAR.color())
         Text("Silenciar sin colgar", Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-        Texto("No suena, pero verás la llamada en pantalla y queda en tu registro.")
+        Texto("No suena, pero verás la llamada en pantalla y queda en tu registro. Si insisten en menos de cinco minutos, suena.")
         Interruptor("Del exterior", "Números que no son de Colombia.", f.exterior) { si -> modelo.filtrar { it.copy(exterior = si) } }
         Interruptor("Números ocultos", "Los que no dejan ver quién llama. Algunos hospitales llaman así.", f.ocultas) { si -> modelo.filtrar { it.copy(ocultas = si) } }
-        Interruptor("Todo el que no esté en contactos", "Si insiste en menos de cinco minutos, suena.", f.desconocidas) { si -> if (si) avisar = true else modelo.filtrar { it.copy(desconocidas = false) } }
+        Interruptor("Todo el que no esté en contactos", "Incluye los números ocultos.", f.desconocidas) { si -> if (si) avisar = true else modelo.filtrar { it.copy(desconocidas = false) } }
     }
     if (avisar) Confirmar(
         "¿Silenciar a todos los desconocidos?", "También se silencian el médico, un domicilio, el colegio o el banco si no los tienes guardados. Revisa esta lista seguido.",
@@ -146,6 +146,7 @@ private fun LazyListScope.seccion(titulo: String, detalle: String, lista: List<S
 @Composable
 private fun Ficha(s: Sospechoso, modelo: Modelo) = Tarjeta {
     val ctx = LocalContext.current
+    var borrar by rememberSaveable { mutableStateOf(false) }
     val oculto = s.id == ReglasLlamada.OCULTO
     Text(
         when { oculto -> "Número oculto"; s.llamada -> Telefonos.legible(s.id); s.quien.isEmpty() -> "Mensaje sin remitente"; else -> Textos.visible(s.quien, 60) },
@@ -167,8 +168,9 @@ private fun Ficha(s: Sospechoso, modelo: Modelo) = Tarjeta {
         }
         if (!s.llamada && Telefonos.esNumero(s.quien)) Enlace("Bloquear sus llamadas") { modelo.bloquear(s.quien) }
         if (s.decision == Decision.VISTO) Enlace(if (s.conservar) "No conservar" else "Conservar") { modelo.conservar(s.id, !s.conservar) }
-        Enlace(if (s.decision == Decision.VISTO) "Borrar" else "Quitar") { modelo.borrarSospechoso(s.id) }
+        Enlace(if (s.decision == Decision.VISTO) "Borrar" else "Quitar") { if (s.llamada) modelo.borrarSospechoso(s.id) else borrar = true }
     }
+    if (borrar) Confirmar("¿Borrar este mensaje?", "Si piensas denunciar, es tu prueba. No se puede recuperar.", "Borrar", { borrar = false }) { modelo.borrarSospechoso(s.id) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

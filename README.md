@@ -12,18 +12,21 @@ App personal que revisa las apps y los archivos de un teléfono Android (11 o su
 - **Mensajes y enlaces:** revisa lo que compartes, tenga enlace o no, sin abrir nada.
 - **Llamadas:** dice qué se sabe de los números que no están en contactos, y silencia o bloquea los que elijas. Android solo le pasa esos números, así que no pide permiso de contactos ni de registro de llamadas.
 - **Sospechosos:** guarda esas llamadas y los mensajes que elijas, solo en el teléfono, y los exporta.
-- **Respaldo** de confianza, memoria e historial.
+- **Ya caí, ¿qué hago?:** pasos y teléfonos de Colombia para los casos más comunes, sin internet.
+- **Versión nueva:** avisa si hay una; nunca se instala sola.
+- **Respaldo** de confianza, memoria, historial, números y mensajes guardados.
 
 ## Qué sale del teléfono
 
 | Qué | A quién | Cuándo |
 |---|---|---|
 | Nada: solo descarga la lista de apps espía | GitHub (Echap) | Cada semana y al tocar «Actualizar ahora» |
+| Nada: solo descarga el número de la última versión | GitHub (este repositorio) | Una vez al día y al tocar «Buscar versión nueva» |
 | El enlace acortado | El acortador | Si tocas «Ver a dónde lleva» |
-| Huella SHA-256 de instaladores, archivos sospechosos y apps que no son de tienda; nunca el archivo | MalwareBazaar | Solo si pusiste tu clave, que viaja en cada consulta y liga esas huellas a tu cuenta |
+| Huella SHA-256 de instaladores, programas, archivos sospechosos y apps que no son de tienda; nunca el archivo | MalwareBazaar | Solo si pusiste tu clave, que viaja en cada consulta y liga esas huellas a tu cuenta |
 | El enlace completo | URLhaus | Con tu clave y si tocas «Buscarlo en URLhaus» |
 
-Como en cualquier conexión, esos sitios ven tu dirección IP. El respaldo es un archivo legible con tus apps, sus permisos y el historial: guárdalo donde solo tú lo veas.
+Como en cualquier conexión, esos sitios ven tu dirección IP. El respaldo es un archivo legible con tus apps, sus permisos, el historial y los números y mensajes completos que guardaste: guárdalo donde solo tú lo veas.
 
 ## Límites
 

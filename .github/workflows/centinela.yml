@@ -132,8 +132,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: apks }
+      # Lo que mira la app para saber si hay una versión más nueva.
+      - run: |
+          g=app/build.gradle.kts
+          { echo "codigo=$(grep -oP 'versionCode = \K\d+' $g)"
+            echo "version=$(grep -oP 'versionName = "\K[^"]+' $g)"
+            echo "cambios=$(head -1 NOVEDADES.txt)"; } | tee version.txt
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ultima
@@ -143,3 +150,4 @@ jobs:
           files: |
             centinela.apk
             centinela.apk.sha256
+            version.txt
