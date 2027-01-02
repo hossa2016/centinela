@@ -166,7 +166,11 @@ espera("app espía en plena avalancha", lambda: "Riesgo alto: Centinela" in avis
 # Los avisos no salen en la pantalla bloqueada.
 v = sh("dumpsys notification --noredact"); mias = [b for b in v.split("NotificationRecord(")[1:] if f"pkg={P} " in b[:200]]
 print("avisos:", len(mias), "secretos:", sum("vis=SECRET" in b for b in mias))
-if len(mias) < 2 or not any("channel=alertas" in b for b in mias) or any("vis=SECRET" not in b for b in mias): fallos.append("hay avisos visibles con el teléfono bloqueado")
+for b in mias:
+    if "vis=SECRET" not in b: print("VISIBLE:", " ¦ ".join(l.strip() for l in b.splitlines()[:60] if re.search("flags=|vis=|title|text|channel=|group|key=", l, re.I))[:1500])
+# Android junta los avisos en un resumen propio, sin título ni texto: solo dice que hay avisos de Centinela.
+def del_sistema(b): return "AUTOGROUP_SUMMARY" in b and not re.search(r"android\.(title|text|bigText)=(?!null)", b)
+if len(mias) < 2 or not any("channel=alertas" in b for b in mias) or any("vis=SECRET" not in b and not del_sistema(b) for b in mias): fallos.append("hay avisos visibles con el teléfono bloqueado")
 sh("cmd statusbar expand-notifications"); time.sleep(3); foto("05-avisos"); sh("cmd statusbar collapse"); time.sleep(1)
 
 abre(); arriba(); espera("el inicio muestra las alertas nuevas", lambda: "alertas nuevas" in pantalla(), 15); foto("055-alertas-nuevas")
