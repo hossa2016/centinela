@@ -719,7 +719,7 @@ private fun PantallaAjustes(e: Estado, modelo: Modelo, volver: () -> Unit) = Hoj
             e.problemaNube?.let { Text("La última consulta falló: $it.", color = Nivel.REVISAR.color()) }
             Enlace("Apagar y borrar la clave") { confirmar = true }
         } else {
-            Texto("Opcional y apagada. Sin clave, Centinela solo se conecta para bajar la lista de apps espía y, si tú lo pides, para ver a dónde lleva un enlace acortado. La clave es gratis para uso personal.")
+            Texto("Opcional y apagada. Sin clave, Centinela solo se conecta para bajar la lista de apps espía, ver si hay una versión nueva y, si tú lo pides, para ver a dónde lleva un enlace acortado. La clave es gratis para uso personal.")
             Enlace("Conseguir la clave") { abrir(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://auth.abuse.ch/"))) }
             OutlinedTextField(
                 clave, { clave = it }, Modifier.fillMaxWidth(), label = { Text("Clave de abuse.ch") }, singleLine = true,

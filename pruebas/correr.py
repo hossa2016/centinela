@@ -144,10 +144,6 @@ version=9.9.9
 cambios=Prueba</string><long name="intento" value="'$(date +%s)'000" /></map>' > {D2}; chown $(stat -c %u:%g /data/data/{P}) {D2}; restorecon {D2}""")
 abre(); arriba(); espera("avisa de versión nueva", lambda: "versión nueva: 9.9.9" in pantalla(), 15); foto("062-version-nueva")
 sh(f"am force-stop {P}; rm {D2}"); abre()
-# Los avisos no salen en la pantalla bloqueada.
-v = sh("dumpsys notification --noredact"); mias = [b for b in v.split("NotificationRecord(")[1:] if f"pkg={P} " in b[:200]]
-print("avisos:", len(mias), "secretos:", sum("vis=SECRET" in b for b in mias))
-if not mias or any("vis=SECRET" not in b for b in mias): fallos.append("hay avisos visibles con el teléfono bloqueado")
 # Un PDF preparado para atascar la revisión: lo que llega después se tiene que seguir revisando.
 open("trampa.pdf", "w").write("%PDF-1.4\n" + "stream endstream " * 480000)
 adb("push", "trampa.pdf", "/sdcard/Download/trampa.pdf")
@@ -167,6 +163,10 @@ espera("instalador dentro de un xapk", lambda: "Riesgo alto: juego.xapk" in avis
 subprocess.Popen(["adb", "shell", "for i in $(seq 1 600); do echo $i > /sdcard/Download/n$i.txt; done"])
 time.sleep(1); print(adb("install", "-r", "falsa.apk"))
 espera("app espía en plena avalancha", lambda: "Riesgo alto: Centinela" in avisos(), 25)
+# Los avisos no salen en la pantalla bloqueada.
+v = sh("dumpsys notification --noredact"); mias = [b for b in v.split("NotificationRecord(")[1:] if f"pkg={P} " in b[:200]]
+print("avisos:", len(mias), "secretos:", sum("vis=SECRET" in b for b in mias))
+if len(mias) < 2 or not any("channel=alertas" in b for b in mias) or any("vis=SECRET" not in b for b in mias): fallos.append("hay avisos visibles con el teléfono bloqueado")
 sh("cmd statusbar expand-notifications"); time.sleep(3); foto("05-avisos"); sh("cmd statusbar collapse"); time.sleep(1)
 
 abre(); arriba(); espera("el inicio muestra las alertas nuevas", lambda: "alertas nuevas" in pantalla(), 15); foto("055-alertas-nuevas")

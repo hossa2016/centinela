@@ -13,8 +13,8 @@ android {
         applicationId = (findProperty("idPrueba") as String?) ?: "com.hossa.centinela"
         minSdk = 30
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.8.0"
+        versionCode = 10
+        versionName = "0.8.1"
     }
 
     buildTypes {
